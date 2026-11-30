@@ -1,0 +1,95 @@
+"use client";
+
+import dynamic from "next/dynamic";
+import { useCallback, useEffect, useState } from "react";
+import HUD from "@/components/ui/HUD";
+import LoadingScreen from "@/components/ui/LoadingScreen";
+import Panel, { stepPanel } from "@/components/ui/Panel";
+import TouchControls from "@/components/ui/TouchControls";
+import Tutorial, { TUTORIAL_ID, closeTutorial, useFirstTimeTutorial } from "@/components/ui/Tutorial";
+import { useKeyboard } from "@/hooks/useKeyboard";
+import { useGame, type Quality } from "@/store/useGame";
+import { useWorld } from "@/store/useWorld";
+import { carState } from "@/lib/carState";
+import * as worldLayout from "@/lib/world";
+import * as zonesLayout from "@/lib/zones";
+import * as terrain from "@/lib/terrain";
+import { ensureCanvasFont } from "@/lib/canvasTexture";
+import { recenterCamera } from "@/lib/cameraControl";
+import { gameAudio } from "@/lib/audio";
+import { cycleTimeOfDay, toggleEngine, toggleLights } from "@/lib/vehicle";
+
+// El mundo 3D solo existe en el navegador (WebGL + WASM): sin SSR.
+const Experience = dynamic(() => import("./Experience"), { ssr: false });
+
+function detectQuality(): Quality {
+  const coarse = window.matchMedia("(pointer: coarse)").matches;
+  const small = Math.min(window.innerWidth, window.innerHeight) < 600;
+  if (coarse || small) return "low";
+  const cores = navigator.hardwareConcurrency ?? 4;
+  return cores <= 4 ? "medium" : "high";
+}
+
+export default function DriveClient() {
+  const [helpVisible, setHelpVisible] = useState(true);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    useGame.setState({ quality: detectQuality(), phase: "loading", openPanel: null, teleportTo: null, engineOn: true, engineReadyAt: 0, lightsOn: useGame.getState().timeOfDay === 2 });
+    // La fuente de los carteles debe estar cargada antes de dibujar las texturas.
+    void ensureCanvasFont().then(() => setReady(true));
+    // Herramientas de prueba: /drive?debug expone el estado en window.__cv.
+    if (new URLSearchParams(window.location.search).has("debug")) {
+      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain };
+    }
+  }, []);
+
+  const onKey = useCallback((code: string) => {
+    const game = useGame.getState();
+    if (code === "KeyH") setHelpVisible((v) => !v);
+    if (code === "KeyC") recenterCamera();
+    if (code === "KeyM") gameAudio.setMuted(!gameAudio.muted);
+    if (code === "KeyI" && game.phase === "playing") toggleEngine();
+    if (code === "KeyL" && game.phase === "playing") toggleLights();
+    if (code === "KeyN" && game.phase === "playing") cycleTimeOfDay();
+    if (game.openPanel === TUTORIAL_ID) {
+      if (code === "KeyE" || code === "Escape" || code === "Enter") closeTutorial();
+      return;
+    }
+    if (code === "Escape") game.setOpenPanel(null);
+    // Con el panel abierto, las flechas o A/D pasan al anterior / siguiente.
+    if (game.openPanel) {
+      if (code === "ArrowRight" || code === "KeyD") stepPanel(1);
+      if (code === "ArrowLeft" || code === "KeyA") stepPanel(-1);
+    }
+    if (code === "KeyE") {
+      if (game.openPanel) game.setOpenPanel(null);
+      else if (game.nearby && game.phase === "playing") game.setOpenPanel(game.nearby);
+    }
+  }, []);
+  useKeyboard(onKey);
+  useFirstTimeTutorial();
+
+  // El navegador exige un gesto del usuario para reproducir audio.
+  useEffect(() => {
+    const unlock = () => gameAudio.start();
+    window.addEventListener("keydown", unlock);
+    window.addEventListener("pointerdown", unlock);
+    return () => {
+      window.removeEventListener("keydown", unlock);
+      window.removeEventListener("pointerdown", unlock);
+      gameAudio.stop();
+    };
+  }, []);
+
+  return (
+    <div className="game-root bg-ink">
+      {ready && <Experience />}
+      <HUD helpVisible={helpVisible} />
+      <TouchControls />
+      <Panel />
+      <Tutorial />
+      <LoadingScreen />
+    </div>
+  );
+}

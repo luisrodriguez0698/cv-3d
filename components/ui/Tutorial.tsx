@@ -1,0 +1,90 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import gsap from "gsap";
+import { useGame } from "@/store/useGame";
+
+export const TUTORIAL_KEY = "cv3d:tutorial:v1";
+export const TUTORIAL_ID = "tutorial";
+
+/** Abre el tutorial la primera vez que se juega (guardado en localStorage). */
+export function useFirstTimeTutorial() {
+  const phase = useGame((s) => s.phase);
+  useEffect(() => {
+    if (phase !== "playing") return;
+    try {
+      if (!localStorage.getItem(TUTORIAL_KEY)) useGame.getState().setOpenPanel(TUTORIAL_ID);
+    } catch {
+      /* localStorage bloqueado: no pasa nada */
+    }
+  }, [phase]);
+}
+
+export function closeTutorial() {
+  try {
+    localStorage.setItem(TUTORIAL_KEY, "1");
+  } catch {
+    /* ignorar */
+  }
+  useGame.getState().setOpenPanel(null);
+}
+
+const STEPS = [
+  { keys: ["W", "S"], text: "Acelerar y frenar / marcha atrás" },
+  { keys: ["A", "D"], text: "Girar" },
+  { keys: ["Espacio"], text: "Freno de mano para derrapar" },
+  { keys: ["E"], text: "Ver la información de lo que tienes cerca" },
+  { keys: ["R"], text: "Enderezar el coche si vuelcas" },
+  { keys: ["🖱️", "C"], text: "Arrastra para mover la cámara · C para centrarla" },
+  { keys: ["I", "L"], text: "Encender / apagar el motor y las luces" },
+  { keys: ["N"], text: "Cambiar entre día, atardecer y noche" },
+];
+
+export default function Tutorial() {
+  const open = useGame((s) => s.openPanel === TUTORIAL_ID);
+  const card = useRef<HTMLDivElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open || !card.current) return;
+    btn.current?.focus();
+    const tween = gsap.fromTo(card.current, { y: 30, scale: 0.95, autoAlpha: 0 }, { y: 0, scale: 1, autoAlpha: 1, duration: 0.5, ease: "back.out(1.7)" });
+    return () => void tween.kill();
+  }, [open]);
+
+  if (!open) return null;
+
+  return (
+    <div className="absolute inset-0 z-40 grid place-items-center bg-ink/40 p-4 backdrop-blur-[2px]">
+      <div ref={card} role="dialog" aria-modal="true" aria-labelledby="tut-title" className="w-full max-w-md rounded-3xl bg-white p-7 text-ink shadow-2xl">
+        <p className="text-4xl" aria-hidden>
+          🚗💨
+        </p>
+        <h2 id="tut-title" className="mt-2 font-display text-3xl font-bold">
+          ¡Bienvenido a mi isla!
+        </h2>
+        <p className="mt-2 text-ink/70">
+          Cada zona es una parte de mi CV. Conduce hasta las vallas, edificios y bloques, y pulsa <span className="kbd">E</span> para ver los detalles.
+        </p>
+        <ul className="mt-5 space-y-2.5">
+          {STEPS.map((s) => (
+            <li key={s.text} className="flex items-center gap-3 text-sm">
+              <span className="flex min-w-24 gap-1">
+                {s.keys.map((k) => (
+                  <span key={k} className="kbd ring-1 ring-ink/15">
+                    {k}
+                  </span>
+                ))}
+              </span>
+              {s.text}
+            </li>
+          ))}
+        </ul>
+        <p className="mt-4 text-xs text-ink/55">Tip: los muros, cajas y barriles rojos se pueden destruir… y los barriles explotan 💥</p>
+        <button ref={btn} type="button" onClick={closeTutorial} className="mt-6 w-full rounded-2xl bg-coral py-3.5 font-display text-lg font-bold text-white shadow-[0_6px_0_#c4483b] active:translate-y-1 active:shadow-[0_2px_0_#c4483b]">
+          ¡A conducir!
+        </button>
+      </div>
+    </div>
+  );
+}

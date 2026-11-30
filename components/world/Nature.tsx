@@ -1,0 +1,404 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useFrame } from "@react-three/fiber";
+import { CylinderCollider, RigidBody, type CollisionEnterPayload } from "@react-three/rapier";
+import {
+  AdditiveBlending,
+  CircleGeometry,
+  Color,
+  MeshBasicMaterial,
+  ConeGeometry,
+  CylinderGeometry,
+  Group,
+  IcosahedronGeometry,
+  InstancedMesh,
+  Mesh,
+  MeshStandardMaterial,
+  Object3D,
+} from "three";
+import { ISLAND_RADIUS, LAMPS, isFreeSpot, seededRandom } from "@/lib/world";
+import { carState } from "@/lib/carState";
+import { envState } from "@/lib/environment";
+import { heightAt } from "@/lib/terrain";
+import { emitParticles } from "./fx/Particles";
+import { useGame, type Quality } from "@/store/useGame";
+import { useWorld } from "@/store/useWorld";
+
+const COUNTS: Record<Quality, { trees: number; rocks: number; bushes: number }> = {
+  high: { trees: 260, rocks: 70, bushes: 220 },
+  medium: { trees: 180, rocks: 50, bushes: 140 },
+  low: { trees: 110, rocks: 30, bushes: 70 },
+};
+
+/** Velocidad (m/s) a partir de la cual el coche derriba cada cosa. */
+const BREAK_SPEED = { tree: 8, lamp: 4 };
+
+export interface TreeData {
+  index: number;
+  x: number;
+  /** Altura del terreno en la base del árbol. */
+  y: number;
+  z: number;
+  s: number;
+  kind: 0 | 1; // 0 = pino (cono), 1 = frondoso (icosaedro)
+  color: Color;
+}
+
+const TREE_COLORS = ["#4fae4a", "#3d9a45", "#68bf4f", "#ff9f43", "#ff7aa2", "#f4c542"];
+
+// Geometrías compartidas (instancias y árboles derribados usan las mismas).
+const trunkGeo = new CylinderGeometry(0.22, 0.32, 2.2, 6);
+const pineGeo = new ConeGeometry(1.7, 4.4, 7);
+const roundGeo = new IcosahedronGeometry(1.9, 0);
+const trunkMat = new MeshStandardMaterial({ color: "#8a5a3c", flatShading: true, roughness: 1 });
+const postGeo = new CylinderGeometry(0.09, 0.14, 4.4, 6);
+const bulbGeo = new IcosahedronGeometry(0.34, 1);
+const postMat = new MeshStandardMaterial({ color: "#2c2838", roughness: 0.6, metalness: 0.4 });
+const bulbMat = new MeshStandardMaterial({ color: "#fff3c9", emissive: "#ffd27a", emissiveIntensity: 3, toneMapped: false });
+const deadBulbMat = new MeshStandardMaterial({ color: "#6b6570", roughness: 0.5 });
+const poolGeo = new CircleGeometry(4.2, 24).rotateX(-Math.PI / 2);
+const poolMat = new MeshBasicMaterial({ color: "#ffcf7a", transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, toneMapped: false });
+
+/** Posiciones deterministas de árboles (se comparten entre visuales y colisiones). */
+export function useTrees(): TreeData[] {
+  const quality = useGame((s) => s.quality);
+  return useMemo(() => {
+    const rand = seededRandom(2024);
+    const out: TreeData[] = [];
+    const target = COUNTS[quality].trees;
+    let guard = 0;
+    while (out.length < target && guard++ < 20000) {
+      const a = rand() * Math.PI * 2;
+      const r = 24 + Math.sqrt(rand()) * (ISLAND_RADIUS - 30);
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      if (!isFreeSpot(x, z, 1)) continue;
+      if (out.some((t) => Math.hypot(t.x - x, t.z - z) < 4.5)) continue;
+      const pick = rand();
+      const color = new Color(TREE_COLORS[pick < 0.8 ? Math.floor(rand() * 3) : 3 + Math.floor(rand() * 3)]);
+      out.push({ index: out.length, x, y: heightAt(x, z), z, s: 0.8 + rand() * 0.7, kind: rand() < 0.55 ? 0 : 1, color });
+    }
+    return out;
+  }, [quality]);
+}
+
+function useInstances(ref: React.RefObject<InstancedMesh | null>, count: number, fill: (o: Object3D, i: number) => Color | void) {
+  useLayoutEffect(() => {
+    const mesh = ref.current;
+    if (!mesh) return;
+    const o = new Object3D();
+    for (let i = 0; i < count; i++) {
+      o.position.set(0, 0, 0);
+      o.rotation.set(0, 0, 0);
+      o.scale.set(1, 1, 1);
+      const color = fill(o, i);
+      o.updateMatrix();
+      mesh.setMatrixAt(i, o.matrix);
+      if (color) mesh.setColorAt(i, color);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  });
+}
+
+const hide = (o: Object3D) => o.scale.set(0, 0, 0);
+
+function Trees({ trees }: { trees: TreeData[] }) {
+  const broken = useWorld((s) => s.brokenTrees);
+  const trunks = useRef<InstancedMesh>(null);
+  const pines = useRef<InstancedMesh>(null);
+  const round = useRef<InstancedMesh>(null);
+  const pineList = useMemo(() => trees.filter((t) => t.kind === 0), [trees]);
+  const roundList = useMemo(() => trees.filter((t) => t.kind === 1), [trees]);
+
+  useInstances(trunks, trees.length, (o, i) => {
+    const t = trees[i]!;
+    o.position.set(t.x, t.y + 1.1 * t.s, t.z);
+    o.scale.set(t.s, t.s, t.s);
+    if (broken.has(t.index)) hide(o);
+  });
+  useInstances(pines, pineList.length, (o, i) => {
+    const t = pineList[i]!;
+    o.position.set(t.x, t.y + 3.6 * t.s, t.z);
+    o.rotation.y = t.x;
+    o.scale.set(t.s, t.s, t.s);
+    if (broken.has(t.index)) hide(o);
+    return t.color;
+  });
+  useInstances(round, roundList.length, (o, i) => {
+    const t = roundList[i]!;
+    o.position.set(t.x, t.y + 3.4 * t.s, t.z);
+    o.rotation.set(t.z, t.x, 0);
+    o.scale.set(t.s * 1.05, t.s * 1.15, t.s * 1.05);
+    if (broken.has(t.index)) hide(o);
+    return t.color;
+  });
+
+  return (
+    <group>
+      <instancedMesh ref={trunks} args={[trunkGeo, trunkMat, trees.length]} castShadow receiveShadow />
+      <instancedMesh ref={pines} args={[pineGeo, undefined, pineList.length]} castShadow receiveShadow>
+        <meshStandardMaterial flatShading roughness={0.9} />
+      </instancedMesh>
+      <instancedMesh ref={round} args={[roundGeo, undefined, roundList.length]} castShadow receiveShadow>
+        <meshStandardMaterial flatShading roughness={0.9} />
+      </instancedMesh>
+    </group>
+  );
+}
+
+/** Objeto 3D de un árbol suelto (para cuando lo derriban). Origen en la base. */
+function buildTree(t: TreeData): Object3D {
+  const g = new Group();
+  const trunk = new Mesh(trunkGeo, trunkMat);
+  trunk.position.y = 1.1;
+  trunk.castShadow = true;
+  const top = new Mesh(t.kind === 0 ? pineGeo : roundGeo, new MeshStandardMaterial({ color: t.color, flatShading: true, roughness: 0.9 }));
+  top.position.y = t.kind === 0 ? 3.6 : 3.4;
+  top.castShadow = true;
+  g.add(trunk, top);
+  g.scale.setScalar(t.s);
+  return g;
+}
+
+function buildLamp(): Object3D {
+  const g = new Group();
+  const post = new Mesh(postGeo, postMat);
+  post.position.y = 2.2;
+  post.castShadow = true;
+  const bulb = new Mesh(bulbGeo, deadBulbMat);
+  bulb.position.y = 4.6;
+  g.add(post, bulb);
+  return g;
+}
+
+/** Si el coche va rápido, el objeto se derriba y el coche sigue con parte de su velocidad. */
+function tryBreak(payload: CollisionEnterPayload, minSpeed: number, onBreak: (dirX: number, dirZ: number, speed: number) => void) {
+  if (payload.other.rigidBodyObject?.name !== "car") return;
+  // Árboles y farolas: golpe blando, el coche apenas se daña aunque no los derribe.
+  carState.softHitUntil = performance.now() + 300;
+  const v = carState.velocity;
+  const speed = Math.hypot(v.x, v.z);
+  if (speed < minSpeed) return;
+  carState.smashed = true;
+  const keep = 0.65;
+  payload.other.rigidBody?.setLinvel({ x: v.x * keep, y: Math.max(v.y, 0), z: v.z * keep }, true);
+  onBreak(v.x / speed, v.z / speed, speed);
+}
+
+/** Colisiones de troncos y farolas: un cuerpo fijo cada grupo; al romperse se convierten en piezas con física. */
+export function BreakableColliders({ trees }: { trees: TreeData[] }) {
+  const brokenTrees = useWorld((s) => s.brokenTrees);
+  // Modo ?debug: exponer los árboles para pruebas automáticas.
+  useEffect(() => {
+    const dbg = (window as unknown as { __cv?: Record<string, unknown> }).__cv;
+    if (dbg) dbg.trees = trees;
+  }, [trees]);
+  const brokenLamps = useWorld((s) => s.brokenLamps);
+
+  const onTree = (t: TreeData) => (payload: CollisionEnterPayload) =>
+    tryBreak(payload, BREAK_SPEED.tree, (dx, dz, speed) => {
+      const w = useWorld.getState();
+      if (!w.breakTree(t.index)) return;
+      emitParticles({ kind: "smoke", position: { x: t.x, y: t.y + 1, z: t.z }, count: 10, spread: 1.5, speedJitter: 1.5, size: [0.4, 0.8], color: "#c9b48f" });
+      emitParticles({ kind: "smoke", position: { x: t.x, y: t.y + 3.5 * t.s, z: t.z }, count: 8, spread: 2, speedJitter: 2, size: [0.25, 0.45], color: `#${t.color.getHexString()}` });
+      w.addDebris({
+        object: buildTree(t),
+        position: [t.x, t.y + 0.05, t.z],
+        quaternion: [0, 0, 0, 1],
+        linvel: [dx * speed * 0.35, 1.5, dz * speed * 0.35],
+        // Vuelca en la dirección del golpe.
+        angvel: [dz * speed * 0.18, (Math.random() - 0.5) * 1.5, -dx * speed * 0.18],
+        mass: 40,
+        ttl: 0,
+        collider: "hull",
+      });
+    });
+
+  const onLamp = (i: number, x: number, z: number) => (payload: CollisionEnterPayload) =>
+    tryBreak(payload, BREAK_SPEED.lamp, (dx, dz, speed) => {
+      const w = useWorld.getState();
+      if (!w.breakLamp(i)) return;
+      emitParticles({ kind: "fire", position: { x, y: 4.6, z }, count: 16, speedJitter: 3, velocity: { x: 0, y: 1, z: 0 }, gravity: 10, size: [0.05, 0.1], life: [0.3, 0.7], grow: 0.2, color: "#ffe39a" });
+      w.addDebris({
+        object: buildLamp(),
+        position: [x, 0.05, z],
+        quaternion: [0, 0, 0, 1],
+        linvel: [dx * speed * 0.5, 2, dz * speed * 0.5],
+        angvel: [dz * speed * 0.35, 0, -dx * speed * 0.35],
+        mass: 15,
+        ttl: 0,
+        collider: "cuboid",
+      });
+    });
+
+  return (
+    <>
+      <RigidBody type="fixed" colliders={false} name="trees">
+        {trees
+          .filter((t) => !brokenTrees.has(t.index))
+          .map((t) => (
+            <CylinderCollider key={t.index} args={[2, 0.45 * t.s]} position={[t.x, t.y + 2, t.z]} onCollisionEnter={onTree(t)} />
+          ))}
+      </RigidBody>
+      <RigidBody type="fixed" colliders={false} name="lamps">
+        {LAMPS.map((l, i) =>
+          brokenLamps.has(i) ? null : <CylinderCollider key={i} args={[2.2, 0.18]} position={[l.x, 2.2, l.z]} onCollisionEnter={onLamp(i, l.x, l.z)} />,
+        )}
+      </RigidBody>
+    </>
+  );
+}
+
+function RocksAndBushes() {
+  const quality = useGame((s) => s.quality);
+  const { rocks, bushes } = COUNTS[quality];
+  const rockRef = useRef<InstancedMesh>(null);
+  const bushRef = useRef<InstancedMesh>(null);
+
+  const data = useMemo(() => {
+    const rand = seededRandom(31);
+    const pick = (n: number, minR: number, maxR: number) => {
+      const out: { x: number; y: number; z: number; s: number; r: number }[] = [];
+      let guard = 0;
+      while (out.length < n && guard++ < 10000) {
+        const a = rand() * Math.PI * 2;
+        const r = minR + rand() * (maxR - minR);
+        const x = Math.cos(a) * r;
+        const z = Math.sin(a) * r;
+        if (r < ISLAND_RADIUS - 6 && !isFreeSpot(x, z)) continue;
+        out.push({ x, y: heightAt(x, z), z, s: 0.4 + rand() * 1.1, r: rand() * 6 });
+      }
+      return out;
+    };
+    return { rocks: [...pick(Math.floor(rocks * 0.6), ISLAND_RADIUS - 2, ISLAND_RADIUS + 6), ...pick(Math.ceil(rocks * 0.4), 25, ISLAND_RADIUS - 10)], bushes: pick(bushes, 20, ISLAND_RADIUS - 6) };
+  }, [rocks, bushes]);
+
+  const bushColors = useMemo(() => ["#ff6b8b", "#ffd23f", "#b388ff", "#ffffff", "#5cc35a"].map((c) => new Color(c)), []);
+
+  useInstances(rockRef, data.rocks.length, (o, i) => {
+    const r = data.rocks[i]!;
+    o.position.set(r.x, r.y + 0.2 * r.s, r.z);
+    o.rotation.set(r.r, r.r * 2, 0);
+    o.scale.set(r.s * 1.6, r.s, r.s * 1.3);
+  });
+  useInstances(bushRef, data.bushes.length, (o, i) => {
+    const b = data.bushes[i]!;
+    o.position.set(b.x, b.y + 0.25, b.z);
+    o.scale.setScalar(0.3 + b.s * 0.35);
+    return bushColors[i % bushColors.length];
+  });
+
+  return (
+    <group>
+      <instancedMesh ref={rockRef} args={[undefined, undefined, data.rocks.length]} castShadow receiveShadow>
+        <dodecahedronGeometry args={[1, 0]} />
+        <meshStandardMaterial color="#a59bb0" flatShading roughness={1} />
+      </instancedMesh>
+      <instancedMesh ref={bushRef} args={[undefined, undefined, data.bushes.length]}>
+        <icosahedronGeometry args={[1, 0]} />
+        <meshStandardMaterial flatShading roughness={0.8} />
+      </instancedMesh>
+    </group>
+  );
+}
+
+/** Farolas instanciadas: bombillas emisivas que recoge el bloom. Las rotas se ocultan. */
+function Lamps() {
+  const broken = useWorld((s) => s.brokenLamps);
+  const posts = useRef<InstancedMesh>(null);
+  const bulbs = useRef<InstancedMesh>(null);
+
+  useInstances(posts, LAMPS.length, (o, i) => {
+    const l = LAMPS[i]!;
+    o.position.set(l.x, 2.2, l.z);
+    if (broken.has(i)) hide(o);
+  });
+  useInstances(bulbs, LAMPS.length, (o, i) => {
+    const l = LAMPS[i]!;
+    o.position.set(l.x, 4.6, l.z);
+    if (broken.has(i)) hide(o);
+  });
+  // Charco de luz bajo cada farola (solo visible de noche).
+  const pools = useRef<InstancedMesh>(null);
+  useInstances(pools, LAMPS.length, (o, i) => {
+    const l = LAMPS[i]!;
+    o.position.set(l.x, 0.09, l.z);
+    if (broken.has(i)) hide(o);
+  });
+
+  useFrame(() => {
+    const n = envState.night;
+    bulbMat.emissiveIntensity = 3 + n * 6;
+    poolMat.opacity = n * 0.32;
+    if (pools.current) pools.current.visible = n > 0.01;
+  });
+
+  return (
+    <group>
+      <instancedMesh ref={posts} args={[postGeo, postMat, LAMPS.length]} castShadow />
+      <instancedMesh ref={bulbs} args={[bulbGeo, bulbMat, LAMPS.length]} />
+      <instancedMesh ref={pools} args={[poolGeo, poolMat, LAMPS.length]} renderOrder={1} />
+    </group>
+  );
+}
+
+/** Nubes low-poly que giran lentamente alrededor de la isla. */
+function Clouds() {
+  const group = useRef<Group>(null);
+  const ref = useRef<InstancedMesh>(null);
+  const puffs = useMemo(() => {
+    const rand = seededRandom(5);
+    const out: { x: number; y: number; z: number; s: number }[] = [];
+    for (let c = 0; c < 22; c++) {
+      const a = rand() * Math.PI * 2;
+      const r = 60 + rand() * 220;
+      const cx = Math.cos(a) * r;
+      const cz = Math.sin(a) * r;
+      const cy = 55 + rand() * 35;
+      const n = 3 + Math.floor(rand() * 3);
+      for (let p = 0; p < n; p++) out.push({ x: cx + (p - n / 2) * 4.5, y: cy + rand() * 2, z: cz + (rand() - 0.5) * 5, s: 3.5 + rand() * 3 });
+    }
+    return out;
+  }, []);
+
+  useInstances(ref, puffs.length, (o, i) => {
+    const p = puffs[i]!;
+    o.position.set(p.x, p.y, p.z);
+    o.scale.set(p.s * 1.3, p.s * 0.8, p.s);
+  });
+
+  const mat = useRef<MeshStandardMaterial>(null);
+  const day = useMemo(() => new Color("#ffffff"), []);
+  const night = useMemo(() => new Color("#3d4670"), []);
+  useFrame((_, dt) => {
+    if (group.current) group.current.rotation.y += dt * 0.006;
+    // Nubes más oscuras y sin brillo de noche.
+    if (mat.current) {
+      mat.current.color.copy(day).lerp(night, envState.night);
+      mat.current.emissiveIntensity = 0.35 * (1 - envState.night);
+    }
+  });
+
+  return (
+    <group ref={group}>
+      <instancedMesh ref={ref} args={[undefined, undefined, puffs.length]}>
+        <icosahedronGeometry args={[1, 1]} />
+        <meshStandardMaterial ref={mat} color="#ffffff" emissive="#ffe8d6" emissiveIntensity={0.35} flatShading roughness={1} fog={false} />
+      </instancedMesh>
+    </group>
+  );
+}
+
+export function NatureVisuals({ trees }: { trees: TreeData[] }) {
+  return (
+    <>
+      <Trees trees={trees} />
+      <RocksAndBushes />
+      <Lamps />
+      <Clouds />
+    </>
+  );
+}

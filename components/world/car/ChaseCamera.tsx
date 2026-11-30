@@ -1,0 +1,183 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import { useFrame, useThree } from "@react-three/fiber";
+import { PerspectiveCamera, Vector3 } from "three";
+import { carState } from "@/lib/carState";
+import { CAMERA_LIMITS, cameraControl } from "@/lib/cameraControl";
+import { useGame } from "@/store/useGame";
+import { heightAt } from "@/lib/terrain";
+
+const _desired = new Vector3();
+const _look = new Vector3();
+const _lookCurrent = new Vector3();
+
+/** Elevación base de la cámara de persecución (≈ altura 3.1 a 7.2 m). */
+const BASE_PITCH = Math.atan2(3.1, 7.2);
+const BASE_DIST = Math.hypot(3.1, 7.2);
+
+function lerpAngle(a: number, b: number, t: number) {
+  let d = b - a;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+
+/** Arrastrar (ratón o dedo) para orbitar y rueda para acercar/alejar, sobre el lienzo 3D. */
+function useOrbitInput() {
+  const el = useThree((s) => s.gl.domElement);
+
+  useEffect(() => {
+    const pointers = new Map<number, { x: number; y: number }>();
+    let pinchStart = 0;
+    let zoomStart = 1;
+
+    const blocked = () => useGame.getState().openPanel !== null || useGame.getState().phase !== "playing";
+
+    const down = (e: PointerEvent) => {
+      if (blocked()) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      el.setPointerCapture(e.pointerId);
+      cameraControl.dragging = true;
+      cameraControl.lastInput = performance.now();
+      if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        pinchStart = Math.hypot(a!.x - b!.x, a!.y - b!.y);
+        zoomStart = cameraControl.zoom;
+      }
+      el.style.cursor = "grabbing";
+    };
+
+    const move = (e: PointerEvent) => {
+      const prev = pointers.get(e.pointerId);
+      if (!prev) return;
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      cameraControl.lastInput = performance.now();
+
+      if (pointers.size === 2) {
+        // Pellizco en móvil: zoom.
+        const [a, b] = [...pointers.values()];
+        const d = Math.hypot(a!.x - b!.x, a!.y - b!.y);
+        if (pinchStart > 0) cameraControl.zoom = clamp((zoomStart * pinchStart) / d, CAMERA_LIMITS.zoomMin, CAMERA_LIMITS.zoomMax);
+        return;
+      }
+      const k = e.pointerType === "mouse" ? 0.006 : 0.009;
+      cameraControl.yawOffset = wrap(cameraControl.yawOffset - dx * k);
+      cameraControl.pitchOffset = clamp(cameraControl.pitchOffset + dy * k * 0.8, CAMERA_LIMITS.pitchMin, CAMERA_LIMITS.pitchMax);
+    };
+
+    const up = (e: PointerEvent) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) pinchStart = 0;
+      if (pointers.size === 0) {
+        cameraControl.dragging = false;
+        cameraControl.lastInput = performance.now();
+        el.style.cursor = "grab";
+      }
+    };
+
+    const wheel = (e: WheelEvent) => {
+      if (blocked()) return;
+      e.preventDefault();
+      cameraControl.zoom = clamp(cameraControl.zoom * Math.exp(e.deltaY * 0.0012), CAMERA_LIMITS.zoomMin, CAMERA_LIMITS.zoomMax);
+    };
+
+    el.style.cursor = "grab";
+    el.addEventListener("pointerdown", down);
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => {
+      el.removeEventListener("pointerdown", down);
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      el.removeEventListener("wheel", wheel);
+      cameraControl.dragging = false;
+    };
+  }, [el]);
+}
+
+/**
+ * Cámara de persecución estilo GTA:
+ * sigue el rumbo del coche, se puede orbitar libremente y, al conducir, vuelve sola detrás.
+ */
+export default function ChaseCamera() {
+  const camera = useThree((s) => s.camera) as PerspectiveCamera;
+  const yaw = useRef<number | null>(null);
+  const initialized = useRef(false);
+  useOrbitInput();
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.1);
+    const p = carState.position;
+    const speed = Math.abs(carState.speed);
+    const speedK = Math.min(speed / 30, 1);
+    const cc = cameraControl;
+
+    // Rumbo base: detrás del coche, con algo de retraso (más en el aire o derrapando).
+    if (yaw.current === null) yaw.current = carState.yaw;
+    const follow = carState.grounded ? (carState.drifting ? 2.2 : 3.5) : 1.2;
+    yaw.current = lerpAngle(yaw.current, carState.yaw, 1 - Math.exp(-follow * dt));
+
+    // Recentrado: inmediato con C; automático al conducir tras soltar la cámara.
+    const idle = (performance.now() - cc.lastInput) / 1000;
+    const driving = speed > 2.5;
+    if (cc.recenterNow) {
+      cc.yawOffset = 0;
+      cc.pitchOffset = 0;
+      cc.zoom = 1;
+      cc.recenterNow = false;
+    } else if (!cc.dragging && driving && idle > CAMERA_LIMITS.recenterDelay) {
+      const k = 1 - Math.exp(-(1.2 + speedK * 2.5) * dt);
+      cc.yawOffset = wrap(cc.yawOffset) * (1 - k);
+      cc.pitchOffset *= 1 - k;
+    }
+
+    // Posición orbital alrededor del coche.
+    const camYaw = yaw.current + cc.yawOffset;
+    const pitch = clamp(BASE_PITCH + cc.pitchOffset, 0.05, 1.25);
+    const dist = (BASE_DIST + speedK * 2.9) * cc.zoom;
+    const horiz = Math.cos(pitch) * dist;
+    _desired.set(p.x - Math.sin(camYaw) * horiz, p.y + Math.sin(pitch) * dist, p.z - Math.cos(camYaw) * horiz);
+    _desired.y = Math.max(_desired.y, heightAt(_desired.x, _desired.z) + 1.4, 1.0);
+
+    // Mirar un poco por delante del coche solo cuando la cámara está detrás de él.
+    const lead = 3 * Math.max(0, Math.cos(cc.yawOffset));
+    _look.set(p.x + Math.sin(yaw.current) * lead, p.y + 1, p.z + Math.cos(yaw.current) * lead);
+
+    if (!initialized.current) {
+      camera.position.copy(_desired);
+      _lookCurrent.copy(_look);
+      initialized.current = true;
+    }
+    // Más reactiva mientras el jugador la mueve, más suave cuando la lleva el coche.
+    const posRate = cc.dragging ? 16 : 7;
+    camera.position.lerp(_desired, 1 - Math.exp(-posRate * dt));
+    _lookCurrent.lerp(_look, 1 - Math.exp(-12 * dt));
+    camera.lookAt(_lookCurrent);
+
+    // Temblor de cámara en choques y explosiones.
+    if (carState.shake > 0.01) {
+      const s = carState.shake * 0.45;
+      camera.position.x += (Math.random() - 0.5) * s;
+      camera.position.y += (Math.random() - 0.5) * s;
+      camera.position.z += (Math.random() - 0.5) * s;
+      carState.shake *= Math.exp(-5 * dt);
+    }
+
+    const fov = 55 + speedK * 13;
+    if (Math.abs(camera.fov - fov) > 0.05) {
+      camera.fov += (fov - camera.fov) * (1 - Math.exp(-4 * dt));
+      camera.updateProjectionMatrix();
+    }
+  }, -30);
+
+  return null;
+}

@@ -1,0 +1,448 @@
+/**
+ * Sonido del juego sintetizado con Web Audio (sin archivos).
+ *
+ * Motor estilo V8 deportivo:
+ *  - tono principal con onda personalizada rica en armónicos + saturación suave,
+ *  - escape: ruido filtrado que "borbotea" al ritmo de las explosiones del motor,
+ *  - silbido de turbo al acelerar y petardeos al soltar el acelerador a altas RPM,
+ *  - arranque (burro de arranque + acelerón) y apagado (las RPM caen).
+ * Además: derrape, claxon, golpes, explosiones y "ding" de skills.
+ * El navegador solo permite audio tras una interacción: se arranca en la primera tecla o toque.
+ */
+
+const MUTE_KEY = "cv3d:muted";
+const MASTER = 0.9;
+
+interface EngineNodes {
+  main: OscillatorNode;
+  mainFilter: BiquadFilterNode;
+  exhaustFilter: BiquadFilterNode;
+  exhaustGain: GainNode;
+  pulse: OscillatorNode;
+  turbo: OscillatorNode;
+  turboGain: GainNode;
+  bus: GainNode;
+}
+
+/** Curva de saturación suave (tanh). */
+function softClip(amount: number) {
+  const n = 1024;
+  const curve = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 2 - 1;
+    curve[i] = Math.tanh(x * amount) / Math.tanh(amount);
+  }
+  return curve;
+}
+
+class GameAudio {
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private engine: EngineNodes | null = null;
+  private screech: GainNode | null = null;
+  private horn: GainNode | null = null;
+  private noise: AudioBuffer | null = null;
+  private analyser: AnalyserNode | null = null;
+  private onVis: (() => void) | null = null;
+  private lastImpact = 0;
+  private listeners = new Set<() => void>();
+
+  // Estado del motor (en segundos del AudioContext).
+  private startUntil = 0;
+  private blipUntil = 0;
+  private rpm = 0;
+  private prevThrottle = 0;
+  muted = false;
+
+  constructor() {
+    if (typeof window !== "undefined") {
+      try {
+        this.muted = localStorage.getItem(MUTE_KEY) === "1";
+      } catch {
+        /* sin localStorage */
+      }
+    }
+  }
+
+  get started() {
+    return this.ctx !== null;
+  }
+
+  /** Crea el contexto y los sonidos continuos. Llamar desde un gesto del usuario. */
+  start() {
+    if (this.ctx && this.ctx.state === "closed") this.stop();
+    if (this.ctx) {
+      if (this.ctx.state === "suspended") void this.ctx.resume();
+      return;
+    }
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    this.ctx = ctx;
+    this.master = ctx.createGain();
+    this.master.gain.value = this.muted ? 0 : MASTER;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -10;
+    comp.ratio.value = 4;
+    this.master.connect(comp).connect(ctx.destination);
+    this.analyser = ctx.createAnalyser();
+    this.analyser.fftSize = 2048;
+    comp.connect(this.analyser);
+
+    const len = ctx.sampleRate * 2;
+    this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = this.noise.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+
+    this.buildEngine(ctx, this.master);
+
+    // Derrape: ruido en banda alta.
+    const scr = ctx.createBufferSource();
+    scr.buffer = this.noise;
+    scr.loop = true;
+    const band = ctx.createBiquadFilter();
+    band.type = "bandpass";
+    band.frequency.value = 2400;
+    band.Q.value = 7;
+    this.screech = ctx.createGain();
+    this.screech.gain.value = 0;
+    scr.connect(band).connect(this.screech).connect(this.master);
+    scr.start();
+
+    // Claxon: dos cuadradas (acorde típico de bocina).
+    this.horn = ctx.createGain();
+    this.horn.gain.value = 0;
+    const hornFilter = ctx.createBiquadFilter();
+    hornFilter.type = "lowpass";
+    hornFilter.frequency.value = 2400;
+    for (const f of [392, 494]) {
+      const o = ctx.createOscillator();
+      o.type = "square";
+      o.frequency.value = f;
+      o.connect(hornFilter);
+      o.start();
+    }
+    hornFilter.connect(this.horn).connect(this.master);
+
+    this.onVis = () => {
+      if (document.hidden) void ctx.suspend();
+      else void ctx.resume();
+    };
+    document.addEventListener("visibilitychange", this.onVis);
+  }
+
+  private buildEngine(ctx: AudioContext, out: GainNode) {
+    const bus = ctx.createGain();
+    bus.gain.value = 0;
+    bus.connect(out);
+
+    // Tono principal: muchos armónicos con caída lenta → timbre "ronco" que se oye en cualquier altavoz.
+    const harmonics = [0, 1, 0.9, 0.75, 0.62, 0.55, 0.42, 0.38, 0.3, 0.26, 0.2, 0.17, 0.14, 0.12, 0.1, 0.08];
+    const wave = ctx.createPeriodicWave(new Float32Array(harmonics.length), Float32Array.from(harmonics));
+    const main = ctx.createOscillator();
+    main.setPeriodicWave(wave);
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = softClip(2.2);
+    const mainFilter = ctx.createBiquadFilter();
+    mainFilter.type = "lowpass";
+    mainFilter.Q.value = 1.2;
+    const mainGain = ctx.createGain();
+    mainGain.gain.value = 0.5;
+    main.connect(shaper).connect(mainFilter).connect(mainGain).connect(bus);
+
+    // Escape: ruido filtrado cuyo volumen late con las explosiones del motor (0..1).
+    const exhaust = ctx.createBufferSource();
+    exhaust.buffer = this.noise;
+    exhaust.loop = true;
+    const exhaustFilter = ctx.createBiquadFilter();
+    exhaustFilter.type = "bandpass";
+    exhaustFilter.Q.value = 1.4;
+    const pulseAmp = ctx.createGain();
+    pulseAmp.gain.value = 0;
+    const pulse = ctx.createOscillator();
+    pulse.type = "square";
+    const pulseDepth = ctx.createGain();
+    pulseDepth.gain.value = 0.5;
+    const pulseOffset = ctx.createConstantSource();
+    pulseOffset.offset.value = 0.5;
+    pulse.connect(pulseDepth).connect(pulseAmp.gain);
+    pulseOffset.connect(pulseAmp.gain);
+    const exhaustGain = ctx.createGain();
+    exhaustGain.gain.value = 0;
+    exhaust.connect(exhaustFilter).connect(pulseAmp).connect(exhaustGain).connect(bus);
+
+    // Turbo: silbido agudo que sube con carga y RPM.
+    const turbo = ctx.createOscillator();
+    turbo.type = "sine";
+    const turboGain = ctx.createGain();
+    turboGain.gain.value = 0;
+    turbo.connect(turboGain).connect(bus);
+
+    main.start();
+    exhaust.start();
+    pulse.start();
+    pulseOffset.start();
+    turbo.start();
+    this.engine = { main, mainFilter, exhaustFilter, exhaustGain, pulse, turbo, turboGain, bus };
+  }
+
+  stop() {
+    if (!this.ctx) return;
+    if (this.onVis) document.removeEventListener("visibilitychange", this.onVis);
+    this.onVis = null;
+    this.ctx.close().catch(() => undefined);
+    this.ctx = null;
+    this.engine = null;
+    this.screech = null;
+    this.horn = null;
+    this.master = null;
+    this.analyser = null;
+    // Los tiempos guardados pertenecen al reloj del contexto cerrado: el siguiente empieza en 0.
+    // (Antes no se reiniciaban y, al volver a /drive, el motor esperaba minutos "arrancando" en silencio.)
+    this.rpm = 0;
+    this.startUntil = 0;
+    this.blipUntil = 0;
+    this.prevThrottle = 0;
+    this.lastImpact = 0;
+  }
+
+  setMuted(m: boolean) {
+    this.muted = m;
+    try {
+      localStorage.setItem(MUTE_KEY, m ? "1" : "0");
+    } catch {
+      /* ignorar */
+    }
+    if (this.ctx && this.master) this.master.gain.setTargetAtTime(m ? 0 : MASTER, this.ctx.currentTime, 0.05);
+    this.listeners.forEach((l) => l());
+  }
+
+  subscribe(l: () => void) {
+    this.listeners.add(l);
+    return () => void this.listeners.delete(l);
+  }
+
+  /** Estado y nivel RMS de salida (0..1), para depurar con ?debug. */
+  debugInfo() {
+    if (!this.ctx || !this.analyser) return { state: "sin iniciar", rms: 0, muted: this.muted };
+    const buf = new Float32Array(this.analyser.fftSize);
+    this.analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) sum += v * v;
+    return { state: this.ctx.state, rms: Math.sqrt(sum / buf.length), muted: this.muted };
+  }
+
+  /** Sonido de arranque (burro de arranque ~0.9 s y acelerón). */
+  crank() {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const now = ctx.currentTime;
+    this.startUntil = now + 0.9;
+    this.blipUntil = now + 1.35;
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.value = 95;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 700;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    // "rrr-rrr-rrr": el volumen late a 9 Hz.
+    const chug = ctx.createOscillator();
+    chug.type = "square";
+    chug.frequency.value = 9;
+    const chugDepth = ctx.createGain();
+    chugDepth.gain.value = 0.12;
+    chug.connect(chugDepth).connect(gain.gain);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.setValueAtTime(0.15, now + 0.85);
+    gain.gain.linearRampToValueAtTime(0, now + 0.95);
+    osc.connect(filter).connect(gain).connect(this.master);
+    osc.start(now);
+    chug.start(now);
+    osc.stop(now + 1);
+    chug.stop(now + 1);
+  }
+
+  /** Petardeos del escape (al soltar el acelerador revolucionado). */
+  private backfire(count: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noise) return;
+    const now = ctx.currentTime;
+    for (let i = 0; i < count; i++) {
+      const t0 = now + 0.05 + Math.random() * 0.5;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.value = 900 + Math.random() * 900;
+      bp.Q.value = 1;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.5 + Math.random() * 0.4, t0 + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.06);
+      src.connect(bp).connect(g).connect(this.master);
+      src.start(t0);
+      src.stop(t0 + 0.08);
+    }
+  }
+
+  /** Actualización continua (una vez por frame). */
+  update(s: { speed: number; throttle: number; drifting: boolean; grounded: boolean; destroyed: boolean; horn: boolean; paused: boolean; engineOn: boolean }) {
+    const ctx = this.ctx;
+    const e = this.engine;
+    if (!ctx || !e || !this.screech || !this.horn) return;
+    const t = ctx.currentTime;
+    const v = Math.abs(s.speed);
+    const running = s.engineOn && !s.destroyed && t >= this.startUntil;
+    const load = running ? Math.max(0, s.throttle) : 0;
+
+    // RPM objetivo con cambios de marcha simulados.
+    const gears = [0, 7, 14, 21, 32];
+    let g = 0;
+    while (g < gears.length - 2 && v > gears[g + 1]!) g++;
+    const inGear = Math.min(1, (v - gears[g]!) / (gears[g + 1]! - gears[g]!));
+    let target = 0.16 + inGear * 0.7 + load * 0.1;
+    if (!s.grounded) target += load * 0.3;
+    if (t < this.blipUntil) target = Math.max(target, 0.55); // acelerón al arrancar
+    if (!running) target = 0;
+    // Suben rápido y bajan despacio (inercia del motor): al apagarlo "se muere".
+    this.rpm += (target - this.rpm) * (target > this.rpm ? 0.25 : 0.06);
+
+    if (running && this.prevThrottle > 0.6 && load < 0.1 && this.rpm > 0.55) this.backfire(2 + Math.floor(Math.random() * 4));
+    this.prevThrottle = load;
+
+    const rpm = this.rpm;
+    const fire = 42 + rpm * 150;
+    e.main.frequency.setTargetAtTime(Math.max(20, fire), t, 0.04);
+    e.mainFilter.frequency.setTargetAtTime(500 + rpm * 2600 + load * 900, t, 0.05);
+    e.pulse.frequency.setTargetAtTime(Math.max(4, fire / 2), t, 0.04);
+    e.exhaustFilter.frequency.setTargetAtTime(160 + rpm * 700, t, 0.05);
+    e.exhaustGain.gain.setTargetAtTime(0.35 + load * 0.45, t, 0.06);
+    e.turbo.frequency.setTargetAtTime(1800 + rpm * 2600, t, 0.08);
+    e.turboGain.gain.setTargetAtTime(running ? load * rpm * 0.035 : 0, t, 0.15);
+
+    const busVol = rpm < 0.03 ? 0 : s.paused ? 0.1 : 0.22 + load * 0.12 + rpm * 0.08;
+    e.bus.gain.setTargetAtTime(busVol, t, rpm < 0.05 ? 0.25 : 0.08);
+
+    const scr = s.drifting && !s.paused ? Math.min(0.3, 0.1 + v * 0.01) : 0;
+    this.screech.gain.setTargetAtTime(scr, t, 0.06);
+    this.horn.gain.setTargetAtTime(s.horn && !s.destroyed ? 0.2 : 0, t, 0.02);
+  }
+
+  /** Golpe: ruido + "thump" escalados por la fuerza (0..1). */
+  impact(strength: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noise) return;
+    const now = ctx.currentTime;
+    if (now - this.lastImpact < 0.08) return;
+    this.lastImpact = now;
+    const k = Math.min(1, Math.max(0.05, strength));
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 500 + k * 2500;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.9 * k, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.15 + k * 0.35);
+    src.connect(lp).connect(g).connect(this.master);
+    src.start(now);
+    src.stop(now + 0.6);
+
+    const thump = ctx.createOscillator();
+    thump.type = "sine";
+    thump.frequency.setValueAtTime(180, now);
+    thump.frequency.exponentialRampToValueAtTime(65, now + 0.25);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.8 * k, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    thump.connect(tg).connect(this.master);
+    thump.start(now);
+    thump.stop(now + 0.35);
+
+    if (k > 0.45) {
+      const metal = ctx.createOscillator();
+      metal.type = "triangle";
+      metal.frequency.setValueAtTime(820 + Math.random() * 300, now);
+      metal.frequency.exponentialRampToValueAtTime(300, now + 0.4);
+      const mg = ctx.createGain();
+      mg.gain.setValueAtTime(0.22 * k, now);
+      mg.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+      metal.connect(mg).connect(this.master);
+      metal.start(now);
+      metal.stop(now + 0.5);
+    }
+  }
+
+  /** Explosión: estruendo con barrido de filtro. `distance` atenúa. */
+  explosion(distance = 0) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noise) return;
+    const now = ctx.currentTime;
+    const vol = Math.max(0.15, 1 - distance / 60);
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(3000, now);
+    lp.frequency.exponentialRampToValueAtTime(120, now + 1.6);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(1.2 * vol, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
+    src.connect(lp).connect(g).connect(this.master);
+    src.start(now);
+    src.stop(now + 2);
+
+    const boom = ctx.createOscillator();
+    boom.type = "sine";
+    boom.frequency.setValueAtTime(120, now);
+    boom.frequency.exponentialRampToValueAtTime(40, now + 1);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.9 * vol, now);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
+    boom.connect(bg).connect(this.master);
+    boom.start(now);
+    boom.stop(now + 1.2);
+  }
+
+  /** "Ding" de dos notas (skill descubierta). */
+  chime(level = 3) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const now = ctx.currentTime;
+    const notes = [659.25, 783.99, 987.77, 1174.66, 1318.51];
+    [notes[0]!, notes[Math.min(4, Math.max(1, level - 1))]!].forEach((f, i) => {
+      const o = ctx.createOscillator();
+      o.type = "triangle";
+      o.frequency.value = f;
+      const g = ctx.createGain();
+      const t0 = now + i * 0.09;
+      g.gain.setValueAtTime(0, t0);
+      g.gain.linearRampToValueAtTime(0.22, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.5);
+      o.connect(g).connect(this.master!);
+      o.start(t0);
+      o.stop(t0 + 0.55);
+    });
+  }
+
+  /** Clic de interruptor (luces). */
+  click() {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const now = ctx.currentTime;
+    const o = ctx.createOscillator();
+    o.type = "square";
+    o.frequency.value = 1800;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.06, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+    o.connect(g).connect(this.master);
+    o.start(now);
+    o.stop(now + 0.04);
+  }
+}
+
+export const gameAudio = new GameAudio();

@@ -1,0 +1,74 @@
+"use client";
+
+import { useGame } from "@/store/useGame";
+import { cycleTimeOfDay, toggleEngine, toggleLights } from "@/lib/vehicle";
+import { TIME_LABEL } from "@/lib/environment";
+
+/** Botones de motor y luces (también teclas I y L). */
+export default function VehicleToggles() {
+  const engineOn = useGame((s) => s.engineOn);
+  const lightsOn = useGame((s) => s.lightsOn);
+  const timeOfDay = useGame((s) => s.timeOfDay);
+  const nextTime = TIME_LABEL[((timeOfDay + 1) % 3) as 0 | 1 | 2];
+  const base = "pointer-events-auto grid size-9 place-items-center rounded-full text-base shadow-lg backdrop-blur transition-colors";
+  return (
+    <>
+      <button
+        type="button"
+        onClick={(e) => {
+          toggleEngine();
+          e.currentTarget.blur();
+        }}
+        aria-pressed={engineOn}
+        aria-label={engineOn ? "Apagar motor (I)" : "Encender motor (I)"}
+        title={engineOn ? "Apagar motor (I)" : "Encender motor (I)"}
+        className={`${base} ${engineOn ? "bg-mint text-white" : "bg-white/90"}`}
+      >
+        🔑
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          toggleLights();
+          e.currentTarget.blur();
+        }}
+        aria-pressed={lightsOn}
+        aria-label={lightsOn ? "Apagar luces (L)" : "Encender luces (L)"}
+        title={lightsOn ? "Apagar luces (L)" : "Encender luces (L)"}
+        className={`${base} ${lightsOn ? "bg-sun text-white" : "bg-white/90"}`}
+      >
+        💡
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          cycleTimeOfDay();
+          e.currentTarget.blur();
+        }}
+        aria-label={`Cambiar a ${nextTime.label.toLowerCase()} (N)`}
+        title={`${TIME_LABEL[timeOfDay].label} · cambiar a ${nextTime.label.toLowerCase()} (N)`}
+        className={`${base} ${timeOfDay === 2 ? "bg-ink text-white ring-1 ring-white/30" : "bg-white/90"}`}
+      >
+        {TIME_LABEL[timeOfDay].icon}
+      </button>
+    </>
+  );
+}
+
+/** Aviso cuando el motor está apagado. */
+export function EngineOffBanner() {
+  const engineOn = useGame((s) => s.engineOn);
+  const phase = useGame((s) => s.phase);
+  const openPanel = useGame((s) => s.openPanel);
+  if (engineOn || phase !== "playing" || openPanel) return null;
+  return (
+    <div className="pointer-events-none absolute inset-x-0 top-1/4 flex justify-center px-4">
+      <p className="pointer-events-auto flex items-center gap-3 rounded-2xl bg-ink/85 px-5 py-3 font-display text-lg font-bold text-cream shadow-xl">
+        🔑 Motor apagado ·
+        <button type="button" onClick={toggleEngine} className="rounded-lg bg-mint px-3 py-1 text-base text-white">
+          Arrancar (I)
+        </button>
+      </p>
+    </div>
+  );
+}

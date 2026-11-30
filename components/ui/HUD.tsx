@@ -1,0 +1,224 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { useGame } from "@/store/useGame";
+import { ZONES, zoneById } from "@/lib/world";
+import { interactableById } from "@/lib/zones";
+import Minimap from "./Minimap";
+import SkillToasts from "./SkillToasts";
+import SoundToggle from "./SoundToggle";
+import VehicleToggles, { EngineOffBanner } from "./VehicleToggles";
+import { useIsTouch } from "./TouchControls";
+
+/** "Pulsa E / toca para ver": botón para que también funcione en táctil. */
+function InteractPrompt() {
+  const nearby = useGame((s) => s.nearby);
+  const openPanel = useGame((s) => s.openPanel);
+  const setOpenPanel = useGame((s) => s.setOpenPanel);
+  const item = nearby ? interactableById(nearby) : null;
+  if (!item || openPanel) return null;
+  return (
+    <div className="absolute inset-x-0 bottom-44 flex justify-center px-4 sm:bottom-28">
+      <button
+        type="button"
+        onClick={(e) => {
+          setOpenPanel(item.id);
+          e.currentTarget.blur();
+        }}
+        className="pointer-events-auto flex max-w-[90vw] items-center gap-3 rounded-2xl bg-ink/90 px-5 py-3 text-cream shadow-2xl ring-2 ring-white/20 backdrop-blur motion-safe:animate-bounce"
+      >
+        <span className="kbd">E</span>
+        <span className="truncate font-display text-lg font-bold">
+          <span className="hidden sm:inline">Pulsa E · </span>
+          <span className="sm:hidden">Toca · </span>
+          {item.label.replace(/^TODO\s*·\s*/, "")}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+function Speedometer() {
+  const speed = useGame((s) => s.speedKmh);
+  return (
+    <div className="pointer-events-none flex items-baseline gap-1 rounded-2xl bg-white/90 px-4 py-2 text-ink shadow-lg backdrop-blur">
+      <span className="font-display text-4xl font-bold tabular-nums">{speed}</span>
+      <span className="text-xs font-bold text-ink/50">km/h</span>
+    </div>
+  );
+}
+
+function HealthBar() {
+  const health = useGame((s) => s.health);
+  const teleport = useGame((s) => s.teleport);
+  const color = health > 60 ? "#22c38e" : health > 25 ? "#ffb020" : "#ff4a4a";
+  return (
+    <div className="pointer-events-auto flex items-center gap-2 rounded-2xl bg-white/90 px-3 py-2 text-ink shadow-lg backdrop-blur">
+      <span aria-hidden className="text-lg">🔧</span>
+      <div className="w-32">
+        <div className="flex justify-between text-[10px] font-bold tracking-wide text-ink/60 uppercase">
+          <span>Estado</span>
+          <span className="tabular-nums">{health}%</span>
+        </div>
+        <div className="mt-1 h-2.5 overflow-hidden rounded-full bg-ink/10" role="meter" aria-label="Estado del coche" aria-valuenow={health} aria-valuemin={0} aria-valuemax={100}>
+          <div className="h-full rounded-full transition-[width,background-color] duration-300" style={{ width: `${health}%`, background: color }} />
+        </div>
+      </div>
+      {health < 100 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            teleport("spawn");
+            e.currentTarget.blur();
+          }}
+          className="rounded-lg bg-ink px-2 py-1 text-[11px] font-bold text-cream hover:bg-ink/80"
+        >
+          Taller
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ZonePill() {
+  const zoneId = useGame((s) => s.currentZone);
+  const zone = zoneId ? zoneById(zoneId) : null;
+  return (
+    <div
+      className="pointer-events-none flex items-center gap-2 rounded-full bg-white/90 px-4 py-1.5 text-sm font-bold text-ink shadow-lg backdrop-blur transition-colors"
+      style={zone ? { boxShadow: `0 0 0 3px ${zone.color}` } : undefined}
+    >
+      <span aria-hidden>{zone ? zone.emoji : "📍"}</span>
+      {zone ? zone.name : "Isla de Luis"}
+    </div>
+  );
+}
+
+function TeleportMenu() {
+  const teleport = useGame((s) => s.teleport);
+  // En pantallas pequeñas el menú se pliega tras un botón para no tapar la vista.
+  const [open, setOpen] = useState(false);
+  return (
+    <nav aria-label="Ir a una zona" className="flex flex-col items-end gap-1.5">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="rounded-full bg-white/90 px-3 py-1.5 text-xs font-bold text-ink shadow sm:hidden"
+      >
+        🗺️ Zonas {open ? "▴" : "▾"}
+      </button>
+      <div className={`${open ? "flex" : "hidden"} flex-col items-end gap-1.5 sm:flex sm:flex-row sm:flex-wrap sm:justify-end`}>
+      {ZONES.map((z) => (
+        <button
+          key={z.id}
+          type="button"
+          onClick={(e) => {
+            teleport(z.id);
+            setOpen(false);
+            e.currentTarget.blur();
+          }}
+          className="rounded-full bg-white/85 px-3 py-1 text-xs font-bold text-ink shadow transition hover:-translate-y-0.5 hover:bg-white"
+          style={{ borderBottom: `3px solid ${z.color}` }}
+        >
+          {z.emoji} {z.name}
+        </button>
+      ))}
+      </div>
+    </nav>
+  );
+}
+
+export function ControlsHelp({ visible }: { visible: boolean }) {
+  if (!visible) return null;
+  return (
+    <div className="pointer-events-none max-w-md rounded-2xl bg-white/90 p-3 text-xs leading-7 text-ink shadow-lg backdrop-blur">
+      <p>
+        <span className="kbd">W</span> <span className="kbd">S</span> acelerar / frenar · <span className="kbd">A</span> <span className="kbd">D</span> girar ·{" "}
+        <span className="kbd">Espacio</span> derrapar
+      </p>
+      <p>
+        <span className="kbd">E</span> ver info · <span className="kbd">R</span> enderezar · <span className="kbd">H</span> ocultar ayuda
+      </p>
+      <p>
+        🖱️ Arrastra: cámara · Rueda: zoom · <span className="kbd">C</span> centrar · <span className="kbd">B</span> claxon · <span className="kbd">M</span> sonido
+      </p>
+      <p>
+        <span className="kbd">I</span> motor · <span className="kbd">L</span> luces · <span className="kbd">N</span> día / noche
+      </p>
+    </div>
+  );
+}
+
+export default function HUD({ helpVisible }: { helpVisible: boolean }) {
+  const phase = useGame((s) => s.phase);
+  const upsideDown = useGame((s) => s.upsideDown);
+  const destroyed = useGame((s) => s.destroyed);
+  const isTouch = useIsTouch();
+  if (phase !== "playing") return null;
+
+  return (
+    <div className="pointer-events-none absolute inset-0 z-20 p-4 pt-[max(1rem,env(safe-area-inset-top))]">
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-col items-start gap-3">
+          <div className="pointer-events-auto flex items-center gap-2">
+            <Link href="/" className="rounded-full bg-ink/80 px-3 py-1.5 text-sm font-bold text-cream shadow-lg backdrop-blur hover:bg-ink">
+              ← Salir
+            </Link>
+            <ZonePill />
+            <SoundToggle />
+            <VehicleToggles />
+          </div>
+          <div className="hidden sm:block">
+            <Minimap />
+          </div>
+          {/* En táctil, estado y velocidad arriba (abajo están el joystick y los botones). */}
+          {isTouch && (
+            <div className="flex items-end gap-2">
+              <HealthBar />
+              <Speedometer />
+            </div>
+          )}
+        </div>
+        <div className="pointer-events-auto flex max-w-[60vw] flex-col items-end gap-2">
+          <Link href="/cv" className="rounded-full bg-coral px-3 py-1.5 text-sm font-bold whitespace-nowrap text-white shadow-lg">
+            CV clásico
+          </Link>
+          <TeleportMenu />
+        </div>
+      </div>
+
+      <InteractPrompt />
+      <SkillToasts />
+      <EngineOffBanner />
+
+      {destroyed && (
+        <div className="absolute inset-x-0 top-1/3 flex justify-center">
+          <p className="rounded-2xl bg-ink/90 px-6 py-4 text-center font-display text-2xl font-bold text-cream shadow-xl">
+            💥 ¡Coche destruido!
+            <span className="mt-1 block font-sans text-sm font-semibold text-cream/70">Reapareces reparado en unos segundos…</span>
+          </p>
+        </div>
+      )}
+
+      {upsideDown && !destroyed && (
+        <div className="absolute inset-x-0 top-1/3 flex justify-center">
+          <p className="rounded-2xl bg-ink/85 px-5 py-3 font-display text-lg font-bold text-cream shadow-xl motion-safe:animate-pulse">
+            ¿Volcaste? Pulsa <span className="kbd">R</span> para enderezar
+          </p>
+        </div>
+      )}
+
+      {!isTouch && (
+        <div className="absolute inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] flex items-end justify-between gap-4">
+          <ControlsHelp visible={helpVisible} />
+          <div className="flex items-end gap-2">
+            <HealthBar />
+            <Speedometer />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

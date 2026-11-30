@@ -1,0 +1,597 @@
+"use client";
+
+import { useEffect, useMemo, useRef } from "react";
+import { useFrame } from "@react-three/fiber";
+import {
+  CuboidCollider,
+  RigidBody,
+  useAfterPhysicsStep,
+  useBeforePhysicsStep,
+  useRapier,
+  type RapierRigidBody,
+} from "@react-three/rapier";
+import { AdditiveBlending, BufferAttribute, Color, DoubleSide, Euler, Group, Mesh, Object3D, Quaternion, SpotLight, Vector3 } from "three";
+import { CarBody, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, useCarMaterials, type DentRefs, type PartName, type PartRefs, type Region } from "./CarModel";
+import { emitParticles } from "../fx/Particles";
+import { explode } from "../fx/explode";
+import { externalHit } from "@/lib/fxState";
+import { recenterCamera } from "@/lib/cameraControl";
+import { gameAudio } from "@/lib/audio";
+import { engineReady } from "@/lib/vehicle";
+import { carState, MAX_HEALTH } from "@/lib/carState";
+import { input, sampleInput } from "@/lib/input";
+import { useGame } from "@/store/useGame";
+import { useWorld } from "@/store/useWorld";
+import { SPAWN, ZONES, ZONE_PAD_RADIUS, spawnForZone } from "@/lib/world";
+
+type VehicleController = ReturnType<ReturnType<typeof useRapier>["world"]["createVehicleController"]>;
+
+/**
+ * Ajustes arcade (probados en simulación):
+ * 0-100 km/h ≈ 3,5 s, punta ≈ 108 km/h, balanceo en curva ≈ 1-2°, la carrocería no toca fondo.
+ */
+const TUNING = {
+  chassisMass: 150,
+  engineForce: 800,
+  reverseForce: 450,
+  brakeForce: 6,
+  rollingBrake: 0.25,
+  maxSpeed: 30, // m/s
+  maxReverse: 9,
+  maxSteer: 0.55,
+  steerSpeed: 10,
+  suspensionRest: 0.35,
+  suspensionStiffness: 60,
+  suspensionCompression: 4,
+  suspensionRelaxation: 5,
+  maxTravel: 0.25,
+  frictionSlip: 3,
+  driftFrictionSlip: 1.5,
+  driftSideStiffness: 0.55,
+  downforce: 0.25,
+  airControl: 2.2,
+};
+
+/** Daños: cambio brusco de velocidad (m/s en un paso) a partir del cual cuenta como choque. */
+const DAMAGE = {
+  threshold: 5,
+  perMs: 2.2,
+  respawnDelay: 4,
+};
+
+/** Conexiones de las ruedas en el espacio del chasis: 0-1 delanteras, 2-3 traseras. */
+const WHEELS: [number, number, number][] = [
+  [-0.88, 0, 1.3],
+  [0.88, 0, 1.3],
+  [-0.88, 0, -1.25],
+  [0.88, 0, -1.25],
+];
+
+const ENGINE_LOCAL = new Vector3(0, 0.6, 1.3);
+const CHARRED = new Color("#2a2326");
+
+const _q = new Quaternion();
+const _qInv = new Quaternion();
+const _up = new Vector3();
+const _fwd = new Vector3();
+const _dv = new Vector3();
+const _p = new Vector3();
+const _p2 = new Vector3();
+const _euler = new Euler();
+
+function yawQuat(yaw: number) {
+  return new Quaternion().setFromEuler(_euler.set(0, yaw, 0));
+}
+
+/** Hunde los vértices de una malla alrededor de un punto (en coordenadas del coche). */
+function dentMesh(mesh: Mesh, chassis: Group, hitCar: Vector3, inward: Vector3, strength: number, radius: number) {
+  const pos = mesh.geometry.getAttribute("position") as BufferAttribute | undefined;
+  if (!pos) return;
+  const ud = mesh.geometry.userData as { orig?: Float32Array };
+  if (!ud.orig) ud.orig = Float32Array.from(pos.array as Float32Array);
+  const orig = ud.orig;
+
+  // Punto de impacto en el espacio local de la malla (la jerarquía no tiene rotaciones).
+  _p.copy(hitCar);
+  chassis.localToWorld(_p);
+  mesh.worldToLocal(_p);
+
+  let changed = false;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const d = Math.hypot(x - _p.x, y - _p.y, z - _p.z);
+    if (d >= radius) continue;
+    const f = (1 - d / radius) ** 2;
+    const noise = (Math.sin(i * 12.9898) * 43758.5453) % 1;
+    let nx = x + inward.x * strength * f + noise * 0.03 * f;
+    let ny = y + inward.y * strength * f - Math.abs(noise) * 0.04 * f;
+    let nz = z + inward.z * strength * f + noise * 0.03 * f;
+    // Límite de deformación respecto a la forma original.
+    const ox = orig[i * 3]!;
+    const oy = orig[i * 3 + 1]!;
+    const oz = orig[i * 3 + 2]!;
+    const disp = Math.hypot(nx - ox, ny - oy, nz - oz);
+    const MAX = 0.5;
+    if (disp > MAX) {
+      const k = MAX / disp;
+      nx = ox + (nx - ox) * k;
+      ny = oy + (ny - oy) * k;
+      nz = oz + (nz - oz) * k;
+    }
+    pos.setXYZ(i, nx, ny, nz);
+    changed = true;
+  }
+  if (changed) {
+    pos.needsUpdate = true;
+    mesh.geometry.computeVertexNormals();
+  }
+}
+
+function restoreMesh(mesh: Mesh) {
+  const pos = mesh.geometry.getAttribute("position") as BufferAttribute | undefined;
+  const orig = (mesh.geometry.userData as { orig?: Float32Array }).orig;
+  if (!pos || !orig) return;
+  (pos.array as Float32Array).set(orig);
+  pos.needsUpdate = true;
+  mesh.geometry.computeVertexNormals();
+}
+
+export default function Car() {
+  const { world, rapier } = useRapier();
+  const body = useRef<RapierRigidBody>(null);
+  const chassis = useRef<Group>(null);
+  const wheelRefs = useRef<(Group | null)[]>([]);
+  const controller = useRef<VehicleController | null>(null);
+  const steer = useRef(0);
+  const upsideTimer = useRef(0);
+  const hudTick = useRef(0);
+  const spots = useRef<(SpotLight | null)[]>([]);
+  const beams = useRef<(Mesh | null)[]>([]);
+  // Objetivos de los faros: puntos delante del coche (hijos del chasis).
+  const spotTargets = useMemo(() => [new Object3D(), new Object3D()], []);
+  const m = useCarMaterials();
+  const addDebris = useWorld((s) => s.addDebris);
+
+  // Estado de daños (mutable, fuera de React).
+  const parts = useMemo<PartRefs>(() => ({}), []);
+  const dents = useMemo<DentRefs>(() => [], []);
+  const damage = useRef({
+    region: { front: 0, rear: 0, left: 0, right: 0 } as Record<Region, number>,
+    broken: new Set<PartName>(),
+    prevVel: new Vector3(),
+    pending: null as Vector3 | null,
+    skip: 3,
+    destroyedAt: 0,
+  });
+
+  // Crear el controlador de vehículo de Rapier sobre el chasis.
+  useEffect(() => {
+    const b = body.current;
+    if (!b) return;
+    const c = world.createVehicleController(b);
+    c.setIndexForwardAxis = 2; // el coche avanza hacia +Z
+    WHEELS.forEach((w, i) => {
+      c.addWheel({ x: w[0], y: w[1], z: w[2] }, { x: 0, y: -1, z: 0 }, { x: -1, y: 0, z: 0 }, TUNING.suspensionRest, WHEEL_RADIUS);
+      c.setWheelSuspensionStiffness(i, TUNING.suspensionStiffness);
+      c.setWheelSuspensionCompression(i, TUNING.suspensionCompression);
+      c.setWheelSuspensionRelaxation(i, TUNING.suspensionRelaxation);
+      c.setWheelMaxSuspensionTravel(i, TUNING.maxTravel);
+      c.setWheelMaxSuspensionForce(i, 100000);
+      c.setWheelFrictionSlip(i, TUNING.frictionSlip);
+      c.setWheelSideFrictionStiffness(i, 1);
+    });
+    controller.current = c;
+    return () => {
+      controller.current = null;
+      world.removeVehicleController(c);
+    };
+  }, [world]);
+
+  // ── Daños ──────────────────────────────────────────────────
+
+  const repair = () => {
+    const d = damage.current;
+    for (const mesh of dents) restoreMesh(mesh);
+    for (const name of Object.keys(PARTS) as PartName[]) {
+      const p = parts[name];
+      if (p) p.visible = true;
+    }
+    d.broken.clear();
+    d.region = { front: 0, rear: 0, left: 0, right: 0 };
+    m.paint.color.set(PAINT_COLOR);
+    m.glass.color.set("#1b2536");
+    m.headlight.emissiveIntensity = 4;
+    carState.health = MAX_HEALTH;
+    carState.destroyed = false;
+    useGame.getState().setHealth(MAX_HEALTH, false);
+  };
+
+  const breakPart = (name: PartName, pushDir: Vector3, extra = 0) => {
+    const obj = parts[name];
+    const b = body.current;
+    const d = damage.current;
+    if (!obj || !b || d.broken.has(name)) return;
+    d.broken.add(name);
+    obj.getWorldPosition(_p2);
+
+    if (!PARTS[name].detach) {
+      // Luces: se rompen en chispas de cristal.
+      obj.visible = false;
+      emitParticles({ kind: "fire", position: _p2, count: 10, speedJitter: 2.5, velocity: { x: 0, y: 2, z: 0 }, gravity: 9, size: [0.04, 0.09], life: [0.3, 0.6], grow: 0.2, color: name.startsWith("head") ? "#e8f4ff" : "#ff4a5a" });
+      return;
+    }
+
+    const clone = obj.clone(true);
+    clone.position.set(0, 0, 0);
+    clone.rotation.set(0, 0, 0);
+    clone.visible = true;
+    const wq = obj.getWorldQuaternion(new Quaternion());
+    obj.visible = false;
+    const v = b.linvel();
+    const push = 3 + extra;
+    addDebris({
+      object: clone,
+      position: [_p2.x, _p2.y, _p2.z],
+      quaternion: [wq.x, wq.y, wq.z, wq.w],
+      linvel: [v.x * 0.8 + pushDir.x * push + (Math.random() - 0.5) * 2, v.y + 3 + Math.random() * 3 + extra * 0.5, v.z * 0.8 + pushDir.z * push + (Math.random() - 0.5) * 2],
+      angvel: [(Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10],
+      mass: PARTS[name].mass,
+      ttl: 40,
+      collider: "cuboid",
+    });
+  };
+
+  const destroy = (pushDir: Vector3) => {
+    const b = body.current;
+    const d = damage.current;
+    if (!b || carState.destroyed) return;
+    carState.destroyed = true;
+    carState.health = 0;
+    d.destroyedAt = performance.now();
+    carState.shake = 1.2;
+    useGame.getState().setHealth(0, true);
+
+    // Explosión: fuego, humo negro, empuje radial a todo lo cercano y todas las piezas fuera.
+    explode(world, carState.engine, { radius: 11, force: 12, ignoreHandle: b.handle });
+    (Object.keys(PARTS) as PartName[]).forEach((name) => breakPart(name, pushDir, 6));
+    b.applyImpulse({ x: 0, y: TUNING.chassisMass * 9, z: 0 }, true);
+    b.applyTorqueImpulse({ x: (Math.random() - 0.5) * 300, y: (Math.random() - 0.5) * 200, z: (Math.random() - 0.5) * 300 }, true);
+
+    m.paint.color.copy(CHARRED);
+    m.glass.color.set("#0c0a0d");
+    m.headlight.emissiveIntensity = 0;
+  };
+
+  /** Aplica un choque. `towardObstacle`: dirección del obstáculo en coordenadas del coche. */
+  const applyImpact = (towardObstacle: Vector3, amount: number) => {
+    const g = chassis.current;
+    if (!g || carState.destroyed) return;
+    const d = damage.current;
+    const n = towardObstacle;
+
+    // Región golpeada (+Z delante, -X lado "L").
+    const region: Region = Math.abs(n.z) >= Math.abs(n.x) * 0.8 ? (n.z > 0 ? "front" : "rear") : n.x < 0 ? "left" : "right";
+    d.region[region] += amount;
+
+    // Punto de impacto en la superficie del coche.
+    const k = 1 / Math.max(Math.abs(n.x) / 0.95, Math.abs(n.z) / 2.0, 0.001);
+    const hit = new Vector3(n.x * k, 0.3 + Math.random() * 0.4, n.z * k);
+    const inward = new Vector3(-n.x, -0.15, -n.z).normalize();
+    const strength = Math.min(0.12 + amount * 0.012, 0.45);
+    const radius = 0.8 + amount * 0.015;
+    for (const mesh of dents) if (mesh.visible && mesh.parent?.visible !== false) dentMesh(mesh, g, hit, inward, strength, radius);
+
+    // Chispas en el punto de choque.
+    _p.copy(hit);
+    g.localToWorld(_p);
+    emitParticles({ kind: "fire", position: _p, count: Math.min(8 + Math.round(amount), 30), speedJitter: 3, velocity: { x: 0, y: 2.5, z: 0 }, gravity: 12, size: [0.04, 0.1], life: [0.25, 0.55], grow: 0.2, color: "#ffd27a" });
+    if (amount > 15) emitParticles({ kind: "smoke", position: _p, count: 6, speedJitter: 1, size: [0.4, 0.7], life: [0.6, 1], color: "#d9d2c8" });
+
+    // Piezas de esa región que superan su umbral.
+    const worldDir = new Vector3(-n.x, 0, -n.z).applyQuaternion(carState.quaternion);
+    for (const name of Object.keys(PARTS) as PartName[]) {
+      const spec = PARTS[name];
+      if (spec.region === region && d.region[region] >= spec.threshold) breakPart(name, worldDir);
+    }
+
+    carState.shake = Math.min(1, Math.max(carState.shake, amount / 30));
+    carState.health = Math.max(0, carState.health - amount);
+    useGame.getState().setHealth(Math.round(carState.health), false);
+    if (carState.health <= 0) destroy(worldDir);
+  };
+
+  const placeCar = (position: [number, number, number], yaw: number) => {
+    const b = body.current;
+    if (!b) return;
+    b.setTranslation({ x: position[0], y: position[1], z: position[2] }, true);
+    b.setRotation(yawQuat(yaw), true);
+    b.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    steer.current = 0;
+    damage.current.skip = 3;
+    damage.current.prevVel.set(0, 0, 0);
+    damage.current.pending = null;
+  };
+
+  // ── Conducción (paso fijo de física) ──────────────────────
+
+  useBeforePhysicsStep((w) => {
+    const c = controller.current;
+    const b = body.current;
+    if (!c || !b) return;
+    const dt = w.timestep;
+    const d = damage.current;
+
+    const inp = sampleInput();
+    const frozen = useGame.getState().openPanel !== null;
+    const dead = carState.destroyed;
+
+    const speed = c.currentVehicleSpeed();
+    // Con el motor apagado (o arrancando) no hay tracción.
+    const throttle = frozen || dead || !engineReady() ? 0 : inp.throttle;
+    const handbrake = frozen || inp.handbrake;
+
+    // Con la dirección dañada, el coche tira un poco hacia un lado.
+    const pull = d.region.front > 30 ? 0.06 : 0;
+    const speedFactor = Math.min(Math.abs(speed) / TUNING.maxSpeed, 1);
+    const targetSteer = ((frozen || dead ? 0 : inp.steer) * TUNING.maxSteer + pull) * (1 - 0.55 * speedFactor);
+    steer.current += (targetSteer - steer.current) * Math.min(1, TUNING.steerSpeed * dt);
+
+    // El motor rinde menos cuanto más dañado está.
+    const enginePower = TUNING.engineForce * (0.55 + 0.45 * (carState.health / MAX_HEALTH));
+    let engine = 0;
+    let brake = 0;
+    if (throttle > 0) {
+      if (speed < -0.5) brake = TUNING.brakeForce;
+      else if (speed < TUNING.maxSpeed) engine = enginePower * throttle;
+    } else if (throttle < 0) {
+      if (speed > 0.5) brake = TUNING.brakeForce;
+      else if (speed > -TUNING.maxReverse) engine = TUNING.reverseForce * throttle;
+    } else {
+      brake = dead ? 1.5 : TUNING.rollingBrake;
+    }
+    if (frozen) brake = TUNING.brakeForce * 2;
+
+    let grounded = 0;
+    for (let i = 0; i < 4; i++) {
+      const rear = i >= 2;
+      c.setWheelEngineForce(i, rear ? engine : 0);
+      c.setWheelSteering(i, rear ? 0 : steer.current);
+      c.setWheelBrake(i, rear && handbrake ? Math.max(brake, 2) : brake);
+      c.setWheelFrictionSlip(i, rear && handbrake && !frozen ? TUNING.driftFrictionSlip : TUNING.frictionSlip);
+      c.setWheelSideFrictionStiffness(i, rear && handbrake && !frozen ? TUNING.driftSideStiffness : 1);
+      if (c.wheelIsInContact(i)) grounded++;
+    }
+
+    // Las ruedas solo apoyan en suelo y objetos fijos: los ladrillos y piezas sueltas no levantan el coche.
+    c.updateVehicle(dt, rapier.QueryFilterFlags.EXCLUDE_DYNAMIC);
+
+    // Asistencias arcade.
+    const rot = b.rotation();
+    _q.set(rot.x, rot.y, rot.z, rot.w);
+    _up.set(0, 1, 0).applyQuaternion(_q);
+    if (grounded >= 2) {
+      const df = -TUNING.downforce * Math.abs(speed) * TUNING.chassisMass * dt;
+      b.applyImpulse({ x: _up.x * df, y: _up.y * df, z: _up.z * df }, true);
+      if (handbrake && !frozen && !dead && Math.abs(speed) > 5) {
+        b.applyTorqueImpulse({ x: 0, y: inp.steer * 9 * dt * Math.sign(speed), z: 0 }, true);
+      }
+    } else if (!frozen && !dead) {
+      _fwd.set(1, 0, 0).applyQuaternion(_q);
+      const k = TUNING.airControl * TUNING.chassisMass * dt * 0.05;
+      b.applyTorqueImpulse({ x: _fwd.x * inp.throttle * k, y: inp.steer * k, z: _fwd.z * inp.throttle * k }, true);
+    }
+
+    carState.grounded = grounded >= 2;
+    carState.drifting = grounded >= 2 && handbrake && !frozen && !dead && Math.abs(speed) > 6;
+    carState.braking = brake >= TUNING.brakeForce;
+    carState.speed = speed;
+  });
+
+  // Detección de choques: cambio brusco de velocidad entre pasos.
+  useAfterPhysicsStep(() => {
+    const b = body.current;
+    if (!b) return;
+    const d = damage.current;
+    const v = b.linvel();
+    _dv.set(v.x - d.prevVel.x, v.y - d.prevVel.y, v.z - d.prevVel.z);
+    d.prevVel.set(v.x, v.y, v.z);
+    if (d.skip > 0) {
+      d.skip--;
+      return;
+    }
+    const mag = Math.hypot(_dv.x, _dv.z) + Math.abs(_dv.y) * 0.35;
+    // Sonido de golpe incluso en toques suaves (cajas, conos) que no dañan el coche.
+    if (mag > 1.6) gameAudio.impact(mag / 16);
+    if (mag > DAMAGE.threshold && (!d.pending || mag > d.pending.length())) d.pending = _dv.clone();
+  });
+
+  // ── Visuales, reinicio y teletransporte (una vez por frame) ──
+
+  useFrame((_, delta) => {
+    const c = controller.current;
+    const b = body.current;
+    const g = chassis.current;
+    if (!c || !b || !g) return;
+    const game = useGame.getState();
+    const d = damage.current;
+
+    // Teletransporte desde el menú (incluye pasar por el taller).
+    if (game.teleportTo) {
+      const t = game.teleportTo === "spawn" ? SPAWN : spawnForZone(game.teleportTo);
+      placeCar(t.position, t.yaw);
+      repair();
+      recenterCamera();
+      game.clearTeleport();
+    }
+
+    // Daño de explosiones cercanas.
+    if (externalHit.amount > 0) {
+      const amount = externalHit.amount;
+      externalHit.amount = 0;
+      const r0 = b.rotation();
+      const toward = new Vector3(externalHit.from.x - carState.position.x, 0, externalHit.from.z - carState.position.z)
+        .applyQuaternion(new Quaternion(r0.x, r0.y, r0.z, r0.w).invert());
+      toward.y = 0;
+      if (toward.lengthSq() < 1e-4) toward.set(0, 0, 1);
+      applyImpact(toward.normalize(), amount);
+      // El empuje de la explosión no debe contar además como choque.
+      d.skip = 2;
+    }
+
+    // Choques detectados en los pasos de física. Se procesan aquí, una vez por frame y DESPUÉS de que
+    // Rapier entregue los eventos de colisión (árboles, objetos dinámicos), para saber si fue un golpe blando.
+    if (d.pending) {
+      const dv = d.pending;
+      d.pending = null;
+      const mag = Math.hypot(dv.x, dv.z) + Math.abs(dv.y) * 0.35;
+      let amount = (mag - DAMAGE.threshold) * DAMAGE.perMs;
+      if (carState.smashed) amount *= 0.35;
+      if (performance.now() < carState.softHitUntil) amount *= 0.15;
+      carState.smashed = false;
+      // Dirección hacia el obstáculo = opuesta al cambio de velocidad, en espacio del coche.
+      const r = b.rotation();
+      _qInv.set(r.x, r.y, r.z, r.w).invert();
+      const toward = new Vector3(-dv.x, 0, -dv.z).applyQuaternion(_qInv);
+      toward.y = 0;
+      if (toward.lengthSq() > 1e-6 && amount > 0.5) applyImpact(toward.normalize(), amount);
+    }
+
+
+    if (carState.debugPlace) {
+      placeCar(carState.debugPlace.position, carState.debugPlace.yaw);
+      carState.debugPlace = null;
+    }
+
+    // Ruedas: suspensión, giro y rodadura.
+    for (let i = 0; i < 4; i++) {
+      const wheel = wheelRefs.current[i];
+      const conn = WHEELS[i];
+      if (!wheel || !conn) continue;
+      const susp = c.wheelSuspensionLength(i) ?? TUNING.suspensionRest;
+      wheel.position.set(conn[0], conn[1] - susp, conn[2]);
+      wheel.rotation.y = c.wheelSteering(i) ?? 0;
+      const spin = wheel.children[0];
+      if (spin) spin.rotation.x = c.wheelRotation(i) ?? 0;
+    }
+
+    // Luces: faros, haces y luces traseras según el interruptor.
+    const lightsOn = game.lightsOn && !carState.destroyed;
+    m.headlight.emissiveIntensity = carState.destroyed ? 0 : lightsOn ? 7 : 0.35;
+    m.taillight.emissiveIntensity = carState.destroyed ? 0.2 : carState.braking ? 6 : lightsOn ? 2.6 : 0.7;
+    for (const s of spots.current) if (s) s.intensity = lightsOn ? 90 : 0;
+    for (const b of beams.current) if (b) b.visible = lightsOn;
+
+    // Estado compartido (posición interpolada del objeto renderizado).
+    g.getWorldPosition(carState.position);
+    g.getWorldQuaternion(carState.quaternion);
+    _fwd.set(0, 0, 1).applyQuaternion(carState.quaternion);
+    carState.yaw = Math.atan2(_fwd.x, _fwd.z);
+    const lv = b.linvel();
+    carState.velocity.set(lv.x, lv.y, lv.z);
+    carState.engine.copy(ENGINE_LOCAL);
+    g.localToWorld(carState.engine);
+    for (let i = 0; i < 2; i++) {
+      const wheel = wheelRefs.current[i + 2];
+      if (wheel) wheel.getWorldPosition(carState.rearWheels[i]!);
+    }
+
+    // Reaparecer tras explotar, reparado.
+    if (carState.destroyed && performance.now() - d.destroyedAt > DAMAGE.respawnDelay * 1000) {
+      const p = carState.position;
+      placeCar([p.x, Math.max(p.y, 0) + 1.5, p.z], carState.yaw);
+      repair();
+    }
+
+    // ¿Volcado? Mostrar aviso tras un momento y permitir R.
+    _up.set(0, 1, 0).applyQuaternion(carState.quaternion);
+    upsideTimer.current = _up.y < 0.3 && Math.abs(carState.speed) < 3 && !carState.destroyed ? upsideTimer.current + delta : 0;
+    game.setUpsideDown(upsideTimer.current > 1.2);
+
+    if (input.resetRequested) {
+      input.resetRequested = false;
+      if (!carState.destroyed) {
+        const p = carState.position;
+        placeCar([p.x, Math.max(p.y, 0) + 2, p.z], carState.yaw);
+      }
+    }
+    if (carState.position.y < -6) {
+      placeCar(SPAWN.position, SPAWN.yaw);
+      repair();
+    }
+
+    hudTick.current += delta;
+    if (hudTick.current > 0.1) {
+      hudTick.current = 0;
+      game.setSpeed(Math.round(Math.abs(carState.speed) * 3.6));
+      let zone: (typeof ZONES)[number]["id"] | null = null;
+      for (const z of ZONES) {
+        if (Math.hypot(carState.position.x - z.position[0], carState.position.z - z.position[1]) < ZONE_PAD_RADIUS + 8) zone = z.id;
+      }
+      game.setCurrentZone(zone);
+    }
+  });
+
+  return (
+    <>
+      <RigidBody
+        ref={body}
+        colliders={false}
+        position={SPAWN.position}
+        rotation={[0, SPAWN.yaw, 0]}
+        canSleep={false}
+        angularDamping={1.2}
+        linearDamping={0.15}
+        ccd
+        name="car"
+        onCollisionEnter={(payload) => {
+          // Chocar contra algo que se mueve (árbol derribado, cajas, ladrillos, piezas) es un golpe "blando".
+          if (payload.other.rigidBody?.isDynamic()) carState.softHitUntil = performance.now() + 300;
+        }}
+      >
+        {/* Centro de masa bajo (por debajo del eje de las ruedas): el coche no se inclina en las curvas. */}
+        <CuboidCollider
+          args={[0.85, 0.3, 1.9]}
+          position={[0, 0.25, 0]}
+          friction={0.3}
+          restitution={0.1}
+          massProperties={{
+            mass: TUNING.chassisMass,
+            centerOfMass: { x: 0, y: -0.35, z: 0 },
+            principalAngularInertia: { x: 180, y: 200, z: 60 },
+            angularInertiaLocalFrame: { x: 0, y: 0, z: 0, w: 1 },
+          }}
+        />
+        <group ref={chassis}>
+          <CarBody m={m} parts={parts} dents={dents} />
+          {/* Faros reales + haz de luz visible (solo con las luces encendidas). */}
+          {[-1, 1].map((s, i) => (
+            <group key={s}>
+              <primitive object={spotTargets[i]!} position={[s * 1.1, -0.8, 14]} />
+              <spotLight
+                ref={(el) => void (spots.current[i] = el)}
+                position={[s * 0.62, 0.35, 2.05]}
+                target={spotTargets[i]}
+                angle={0.48}
+                penumbra={0.65}
+                distance={42}
+                decay={1.4}
+                intensity={0}
+                color="#fff1d6"
+              />
+              <mesh ref={(el) => void (beams.current[i] = el)} position={[s * 0.62, 0.32, 2.05 + 5]} rotation={[-Math.PI / 2, 0, 0]} visible={false}>
+                <coneGeometry args={[1.9, 10, 18, 1, true]} />
+                <meshBasicMaterial color="#fff3c4" transparent opacity={0.06} blending={AdditiveBlending} depthWrite={false} side={DoubleSide} toneMapped={false} />
+              </mesh>
+            </group>
+          ))}
+          {WHEELS.map((_, i) => (
+            <Wheel key={i} m={m} ref={(el) => void (wheelRefs.current[i] = el)} />
+          ))}
+        </group>
+      </RigidBody>
+    </>
+  );
+}
