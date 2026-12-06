@@ -4,12 +4,14 @@ import { useEffect, useRef } from "react";
 import { carState } from "@/lib/carState";
 import { ISLAND_RADIUS, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, ZONES } from "@/lib/world";
 import { useGame } from "@/store/useGame";
+import { MISSION, useProgress } from "@/store/useProgress";
 
-const SIZE = 168;
+const DEFAULT_SIZE = 168;
 const WORLD = ISLAND_RADIUS + 12;
 
 /** Minimapa (norte arriba): zonas, carreteras y el coche. Clic en una zona para ir. */
-export default function Minimap() {
+export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
+  const SIZE = size;
   const canvas = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -77,6 +79,19 @@ export default function Minimap() {
         ctx.textBaseline = "middle";
         ctx.fillText(z.name[0]!, X(z.position[0]), Y(z.position[1]) + 0.5);
       }
+      // Objetivo de la misión: anillo pulsante.
+      const pr = useProgress.getState();
+      const target = pr.missionDismissed ? null : MISSION.find((m) => !pr.visited.includes(m.zone));
+      if (target) {
+        const z = ZONES.find((zz) => zz.id === target.zone)!;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2.5;
+        ctx.globalAlpha = 0.5 + 0.5 * Math.sin(t / 180);
+        ctx.beginPath();
+        ctx.arc(X(z.position[0]), Y(z.position[1]), 12 + 3 * Math.sin(t / 180), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       // Coche
       const px = X(carState.position.x);
       const py = Y(carState.position.z);
@@ -95,7 +110,7 @@ export default function Minimap() {
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [SIZE]);
 
   const onClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();

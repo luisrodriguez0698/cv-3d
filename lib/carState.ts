@@ -14,6 +14,8 @@ export const carState = {
   speed: 0,
   grounded: true,
   drifting: false,
+  /** Velocidad lateral (m/s): cuánto desliza el coche de lado. */
+  slip: 0,
   braking: false,
   /** Posiciones mundiales de las ruedas traseras (para humo). */
   rearWheels: [new Vector3(), new Vector3()] as const,

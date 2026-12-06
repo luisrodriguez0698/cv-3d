@@ -10,7 +10,10 @@ import {
   useRapier,
   type RapierRigidBody,
 } from "@react-three/rapier";
-import { AdditiveBlending, BufferAttribute, Color, DoubleSide, Euler, Group, Mesh, Object3D, Quaternion, SpotLight, Vector3 } from "three";
+import { AdditiveBlending, BufferAttribute, Color, Euler, Group, Mesh, MeshBasicMaterial, Object3D, PointLight, Quaternion, SpotLight, Vector3 } from "three";
+import { glowTexture } from "@/lib/canvasTexture";
+import { envState } from "@/lib/environment";
+import { UNDERGLOW_COLORS } from "@/lib/vehicle";
 import { CarBody, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, useCarMaterials, type DentRefs, type PartName, type PartRefs, type Region } from "./CarModel";
 import { emitParticles } from "../fx/Particles";
 import { explode } from "../fx/explode";
@@ -27,29 +30,35 @@ import { SPAWN, ZONES, ZONE_PAD_RADIUS, spawnForZone } from "@/lib/world";
 type VehicleController = ReturnType<ReturnType<typeof useRapier>["world"]["createVehicleController"]>;
 
 /**
- * Ajustes arcade (probados en simulación):
- * 0-100 km/h ≈ 3,5 s, punta ≈ 108 km/h, balanceo en curva ≈ 1-2°, la carrocería no toca fondo.
+ * Ajustes de todoterreno (probados en simulación con Rapier):
+ * 0-100 km/h ≈ 4 s, punta ≈ 108 km/h, sube pendientes de 35°, balanceo en curva ≈ 2°,
+ * 30 cm más alto que un coche normal y no vuelca sobre baches.
  */
 const TUNING = {
   chassisMass: 150,
-  engineForce: 800,
-  reverseForce: 450,
+  /** Fuerza total del motor (4x4: 40% delante, 60% detrás). */
+  engineForce: 1750,
+  reverseForce: 900,
   brakeForce: 6,
   rollingBrake: 0.25,
   maxSpeed: 30, // m/s
   maxReverse: 9,
   maxSteer: 0.55,
   steerSpeed: 10,
-  suspensionRest: 0.35,
-  suspensionStiffness: 60,
-  suspensionCompression: 4,
-  suspensionRelaxation: 5,
-  maxTravel: 0.25,
-  frictionSlip: 3,
+  // Suspensión de todoterreno: alta, blanda y con mucho recorrido (las ruedas siguen el terreno).
+  suspensionRest: 0.55,
+  suspensionStiffness: 40,
+  suspensionCompression: 3.4,
+  suspensionRelaxation: 4.4,
+  maxTravel: 0.45,
+  frictionSlip: 3.6,
   driftFrictionSlip: 1.5,
   driftSideStiffness: 0.55,
   downforce: 0.25,
   airControl: 2.2,
+  /** Barra estabilizadora: corrige el balanceo (ángulo y velocidad) para que no vuelque. */
+  antiRollAngle: 260,
+  antiRollDamping: 40,
 };
 
 /** Daños: cambio brusco de velocidad (m/s en un paso) a partir del cual cuenta como choque. */
@@ -61,19 +70,20 @@ const DAMAGE = {
 
 /** Conexiones de las ruedas en el espacio del chasis: 0-1 delanteras, 2-3 traseras. */
 const WHEELS: [number, number, number][] = [
-  [-0.88, 0, 1.3],
-  [0.88, 0, 1.3],
-  [-0.88, 0, -1.25],
-  [0.88, 0, -1.25],
+  [-0.92, 0, 1.35],
+  [0.92, 0, 1.35],
+  [-0.92, 0, -1.3],
+  [0.92, 0, -1.3],
 ];
 
-const ENGINE_LOCAL = new Vector3(0, 0.6, 1.3);
+const ENGINE_LOCAL = new Vector3(0, 0.85, 1.3);
 const CHARRED = new Color("#2a2326");
 
 const _q = new Quaternion();
 const _qInv = new Quaternion();
 const _up = new Vector3();
 const _fwd = new Vector3();
+const _right = new Vector3();
 const _dv = new Vector3();
 const _p = new Vector3();
 const _p2 = new Vector3();
@@ -148,7 +158,11 @@ export default function Car() {
   const upsideTimer = useRef(0);
   const hudTick = useRef(0);
   const spots = useRef<(SpotLight | null)[]>([]);
-  const beams = useRef<(Mesh | null)[]>([]);
+  const tailLight = useRef<PointLight>(null);
+  const underLight = useRef<PointLight>(null);
+  const underGlow = useRef<Mesh>(null);
+  const underStrip = useRef<Mesh>(null);
+  const glowTex = useMemo(() => glowTexture(), []);
   // Objetivos de los faros: puntos delante del coche (hijos del chasis).
   const spotTargets = useMemo(() => [new Object3D(), new Object3D()], []);
   const m = useCarMaterials();
@@ -277,7 +291,7 @@ export default function Car() {
 
     // Punto de impacto en la superficie del coche.
     const k = 1 / Math.max(Math.abs(n.x) / 0.95, Math.abs(n.z) / 2.0, 0.001);
-    const hit = new Vector3(n.x * k, 0.3 + Math.random() * 0.4, n.z * k);
+    const hit = new Vector3(n.x * k, 0.35 + Math.random() * 0.6, n.z * k);
     const inward = new Vector3(-n.x, -0.15, -n.z).normalize();
     const strength = Math.min(0.12 + amount * 0.012, 0.45);
     const radius = 0.8 + amount * 0.015;
@@ -340,7 +354,9 @@ export default function Car() {
     steer.current += (targetSteer - steer.current) * Math.min(1, TUNING.steerSpeed * dt);
 
     // El motor rinde menos cuanto más dañado está.
-    const enginePower = TUNING.engineForce * (0.55 + 0.45 * (carState.health / MAX_HEALTH));
+    // Curva de par: mucha fuerza a baja velocidad (para trepar), menos arriba.
+    const torqueCurve = Math.max(0.6, 1.3 - (0.75 * Math.abs(speed)) / 28);
+    const enginePower = TUNING.engineForce * torqueCurve * (0.55 + 0.45 * (carState.health / MAX_HEALTH));
     let engine = 0;
     let brake = 0;
     if (throttle > 0) {
@@ -357,10 +373,12 @@ export default function Car() {
     let grounded = 0;
     for (let i = 0; i < 4; i++) {
       const rear = i >= 2;
-      c.setWheelEngineForce(i, rear ? engine : 0);
+      // Tracción 4x4: 40% delante, 60% detrás.
+      c.setWheelEngineForce(i, engine * (rear ? 0.3 : 0.2));
       c.setWheelSteering(i, rear ? 0 : steer.current);
       c.setWheelBrake(i, rear && handbrake ? Math.max(brake, 2) : brake);
-      c.setWheelFrictionSlip(i, rear && handbrake && !frozen ? TUNING.driftFrictionSlip : TUNING.frictionSlip);
+      const wet = 1 - envState.rain * 0.28;
+      c.setWheelFrictionSlip(i, (rear && handbrake && !frozen ? TUNING.driftFrictionSlip : TUNING.frictionSlip) * wet);
       c.setWheelSideFrictionStiffness(i, rear && handbrake && !frozen ? TUNING.driftSideStiffness : 1);
       if (c.wheelIsInContact(i)) grounded++;
     }
@@ -373,6 +391,15 @@ export default function Car() {
     _q.set(rot.x, rot.y, rot.z, rot.w);
     _up.set(0, 1, 0).applyQuaternion(_q);
     if (grounded >= 2) {
+      // Barra estabilizadora: torque contra el balanceo alrededor del eje longitudinal.
+      _fwd.set(0, 0, 1).applyQuaternion(_q);
+      _right.crossVectors(_fwd, _up);
+      const rollAngle = _right.y;
+      const av = b.angvel();
+      const rollRate = av.x * _fwd.x + av.y * _fwd.y + av.z * _fwd.z;
+      const ar = (-rollAngle * TUNING.antiRollAngle - rollRate * TUNING.antiRollDamping) * dt;
+      b.applyTorqueImpulse({ x: _fwd.x * ar, y: _fwd.y * ar, z: _fwd.z * ar }, true);
+
       const df = -TUNING.downforce * Math.abs(speed) * TUNING.chassisMass * dt;
       b.applyImpulse({ x: _up.x * df, y: _up.y * df, z: _up.z * df }, true);
       if (handbrake && !frozen && !dead && Math.abs(speed) > 5) {
@@ -481,8 +508,24 @@ export default function Car() {
     const lightsOn = game.lightsOn && !carState.destroyed;
     m.headlight.emissiveIntensity = carState.destroyed ? 0 : lightsOn ? 7 : 0.35;
     m.taillight.emissiveIntensity = carState.destroyed ? 0.2 : carState.braking ? 6 : lightsOn ? 2.6 : 0.7;
-    for (const s of spots.current) if (s) s.intensity = lightsOn ? 90 : 0;
-    for (const b of beams.current) if (b) b.visible = lightsOn;
+    // Faros: algo más intensos de noche (el ojo se adapta a la oscuridad).
+    for (const s of spots.current) if (s) s.intensity = lightsOn ? 110 + envState.night * 60 : 0;
+    // Reflejo rojo de las luces traseras en el suelo.
+    if (tailLight.current) tailLight.current.intensity = carState.destroyed ? 0 : carState.braking ? 14 : lightsOn ? 5 : 0;
+    // Underglow: luz neón real bajo el coche + resplandor en el suelo.
+    const ug = UNDERGLOW_COLORS[game.underglow] ?? null;
+    if (underLight.current) {
+      underLight.current.intensity = ug && !carState.destroyed ? 22 : 0;
+      if (ug) underLight.current.color.set(ug);
+    }
+    if (underGlow.current) {
+      underGlow.current.visible = !!ug && !carState.destroyed;
+      if (ug) (underGlow.current.material as MeshBasicMaterial).color.set(ug);
+    }
+    if (underStrip.current) {
+      underStrip.current.visible = !!ug && !carState.destroyed;
+      if (ug) (underStrip.current.material as MeshBasicMaterial).color.set(ug);
+    }
 
     // Estado compartido (posición interpolada del objeto renderizado).
     g.getWorldPosition(carState.position);
@@ -491,6 +534,9 @@ export default function Car() {
     carState.yaw = Math.atan2(_fwd.x, _fwd.z);
     const lv = b.linvel();
     carState.velocity.set(lv.x, lv.y, lv.z);
+    // Deslizamiento lateral = velocidad proyectada sobre el eje derecho del coche.
+    _up.set(1, 0, 0).applyQuaternion(carState.quaternion);
+    carState.slip = Math.abs(lv.x * _up.x + lv.z * _up.z);
     carState.engine.copy(ENGINE_LOCAL);
     g.localToWorld(carState.engine);
     for (let i = 0; i < 2; i++) {
@@ -553,40 +599,48 @@ export default function Car() {
       >
         {/* Centro de masa bajo (por debajo del eje de las ruedas): el coche no se inclina en las curvas. */}
         <CuboidCollider
-          args={[0.85, 0.3, 1.9]}
-          position={[0, 0.25, 0]}
+          args={[0.9, 0.4, 1.95]}
+          position={[0, 0.45, 0]}
           friction={0.3}
           restitution={0.1}
           massProperties={{
             mass: TUNING.chassisMass,
-            centerOfMass: { x: 0, y: -0.35, z: 0 },
+            centerOfMass: { x: 0, y: -0.75, z: 0 },
             principalAngularInertia: { x: 180, y: 200, z: 60 },
             angularInertiaLocalFrame: { x: 0, y: 0, z: 0, w: 1 },
           }}
         />
         <group ref={chassis}>
           <CarBody m={m} parts={parts} dents={dents} />
-          {/* Faros reales + haz de luz visible (solo con las luces encendidas). */}
+          {/* Faros: solo luz real proyectada (sin conos falsos). */}
           {[-1, 1].map((s, i) => (
             <group key={s}>
-              <primitive object={spotTargets[i]!} position={[s * 1.1, -0.8, 14]} />
+              <primitive object={spotTargets[i]!} position={[s * 1.1, -1.1, 14]} />
               <spotLight
                 ref={(el) => void (spots.current[i] = el)}
-                position={[s * 0.62, 0.35, 2.05]}
+                position={[s * 0.7, 0.55, 2.1]}
                 target={spotTargets[i]}
-                angle={0.48}
-                penumbra={0.65}
-                distance={42}
-                decay={1.4}
+                angle={0.5}
+                penumbra={0.85}
+                distance={48}
+                decay={1.5}
                 intensity={0}
                 color="#fff1d6"
               />
-              <mesh ref={(el) => void (beams.current[i] = el)} position={[s * 0.62, 0.32, 2.05 + 5]} rotation={[-Math.PI / 2, 0, 0]} visible={false}>
-                <coneGeometry args={[1.9, 10, 18, 1, true]} />
-                <meshBasicMaterial color="#fff3c4" transparent opacity={0.06} blending={AdditiveBlending} depthWrite={false} side={DoubleSide} toneMapped={false} />
-              </mesh>
             </group>
           ))}
+          {/* Luces traseras: reflejo rojo real detrás del coche. */}
+          <pointLight ref={tailLight} position={[0, 0.45, -2.6]} color="#ff2030" intensity={0} distance={7} decay={1.8} />
+          {/* Underglow: luz bajo el chasis, tira emisiva y resplandor en el suelo. */}
+          <pointLight ref={underLight} position={[0, -0.45, 0]} color="#00e5ff" intensity={0} distance={6} decay={1.6} />
+          <mesh ref={underStrip} position={[0, 0.0, 0]} rotation-x={Math.PI / 2} visible={false}>
+            <planeGeometry args={[1.6, 3.5]} />
+            <meshBasicMaterial color="#00e5ff" toneMapped={false} />
+          </mesh>
+          <mesh ref={underGlow} position={[0, -0.95, 0]} rotation-x={-Math.PI / 2} visible={false} renderOrder={1}>
+            <planeGeometry args={[5.5, 7.5]} />
+            <meshBasicMaterial map={glowTex} color="#00e5ff" transparent opacity={0.9} blending={AdditiveBlending} depthWrite={false} toneMapped={false} />
+          </mesh>
           {WHEELS.map((_, i) => (
             <Wheel key={i} m={m} ref={(el) => void (wheelRefs.current[i] = el)} />
           ))}

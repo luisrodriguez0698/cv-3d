@@ -216,3 +216,12 @@ export function isFreeSpot(x: number, z: number, margin = 0): boolean {
   for (const p of PROP_SPOTS) if (Math.hypot(x - p[0], z - p[1]) < 8 + margin) return false;
   return true;
 }
+
+/** ¿El punto está sobre asfalto (plaza, carretera circular o radiales)? */
+export function isOnRoad(x: number, z: number): boolean {
+  const r = Math.hypot(x, z);
+  if (r < PLAZA_RADIUS) return true;
+  if (Math.abs(r - RING_RADIUS) < ROAD_WIDTH / 2 + 0.3) return true;
+  for (const road of RADIAL_ROADS) if (distToSegment(x, z, road) < ROAD_WIDTH / 2 + 0.3) return true;
+  return false;
+}

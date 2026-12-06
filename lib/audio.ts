@@ -41,6 +41,7 @@ class GameAudio {
   private engine: EngineNodes | null = null;
   private screech: GainNode | null = null;
   private horn: GainNode | null = null;
+  private rainGain: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private analyser: AnalyserNode | null = null;
   private onVis: (() => void) | null = null;
@@ -124,6 +125,21 @@ class GameAudio {
     }
     hornFilter.connect(this.horn).connect(this.master);
 
+    // Lluvia: ruido filtrado (siseo) + capa grave (gotas sobre el coche).
+    const rainSrc = ctx.createBufferSource();
+    rainSrc.buffer = this.noise;
+    rainSrc.loop = true;
+    const rainHp = ctx.createBiquadFilter();
+    rainHp.type = "highpass";
+    rainHp.frequency.value = 700;
+    const rainLp = ctx.createBiquadFilter();
+    rainLp.type = "lowpass";
+    rainLp.frequency.value = 7000;
+    this.rainGain = ctx.createGain();
+    this.rainGain.gain.value = 0;
+    rainSrc.connect(rainHp).connect(rainLp).connect(this.rainGain).connect(this.master);
+    rainSrc.start();
+
     this.onVis = () => {
       if (document.hidden) void ctx.suspend();
       else void ctx.resume();
@@ -195,6 +211,7 @@ class GameAudio {
     this.engine = null;
     this.screech = null;
     this.horn = null;
+    this.rainGain = null;
     this.master = null;
     this.analyser = null;
     // Los tiempos guardados pertenecen al reloj del contexto cerrado: el siguiente empieza en 0.
@@ -204,6 +221,13 @@ class GameAudio {
     this.blipUntil = 0;
     this.prevThrottle = 0;
     this.lastImpact = 0;
+  }
+
+  /** Suspende o reanuda todo el audio (p. ej. mientras se ve una demo). */
+  setPaused(paused: boolean) {
+    if (!this.ctx || this.ctx.state === "closed") return;
+    if (paused) void this.ctx.suspend();
+    else void this.ctx.resume();
   }
 
   setMuted(m: boolean) {
@@ -288,7 +312,7 @@ class GameAudio {
   }
 
   /** Actualización continua (una vez por frame). */
-  update(s: { speed: number; throttle: number; drifting: boolean; grounded: boolean; destroyed: boolean; horn: boolean; paused: boolean; engineOn: boolean }) {
+  update(s: { speed: number; throttle: number; drifting: boolean; grounded: boolean; destroyed: boolean; horn: boolean; paused: boolean; engineOn: boolean; rain?: number }) {
     const ctx = this.ctx;
     const e = this.engine;
     if (!ctx || !e || !this.screech || !this.horn) return;
@@ -313,7 +337,7 @@ class GameAudio {
     this.prevThrottle = load;
 
     const rpm = this.rpm;
-    const fire = 42 + rpm * 150;
+    const fire = 36 + rpm * 135;
     e.main.frequency.setTargetAtTime(Math.max(20, fire), t, 0.04);
     e.mainFilter.frequency.setTargetAtTime(500 + rpm * 2600 + load * 900, t, 0.05);
     e.pulse.frequency.setTargetAtTime(Math.max(4, fire / 2), t, 0.04);
@@ -328,6 +352,7 @@ class GameAudio {
     const scr = s.drifting && !s.paused ? Math.min(0.3, 0.1 + v * 0.01) : 0;
     this.screech.gain.setTargetAtTime(scr, t, 0.06);
     this.horn.gain.setTargetAtTime(s.horn && !s.destroyed ? 0.2 : 0, t, 0.02);
+    this.rainGain?.gain.setTargetAtTime((s.rain ?? 0) * 0.16, t, 0.3);
   }
 
   /** Golpe: ruido + "thump" escalados por la fuerza (0..1). */
@@ -405,6 +430,30 @@ class GameAudio {
     boom.connect(bg).connect(this.master);
     boom.start(now);
     boom.stop(now + 1.2);
+  }
+
+  /** Trueno: estruendo grave y largo. `near` (0..1) = más cerca, más fuerte y seco. */
+  thunder(near = 0.5) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noise) return;
+    const now = ctx.currentTime;
+    const vol = 0.35 + (1 - Math.min(1, near)) * 0.45;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.loop = true;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(900, now);
+    lp.frequency.exponentialRampToValueAtTime(90, now + 3);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(vol, now + 0.08);
+    g.gain.setValueAtTime(vol * 0.6, now + 0.5);
+    g.gain.linearRampToValueAtTime(vol * 0.8, now + 0.9);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 3.4);
+    src.connect(lp).connect(g).connect(this.master);
+    src.start(now);
+    src.stop(now + 3.5);
   }
 
   /** "Ding" de dos notas (skill descubierta). */

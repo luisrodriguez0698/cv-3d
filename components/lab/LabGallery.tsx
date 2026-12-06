@@ -6,7 +6,7 @@ import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { SplitText } from "gsap/SplitText";
 import { useGSAP } from "@gsap/react";
-import { LAB_DEMOS } from "@/lib/labDemos";
+import { LAB_CATEGORIES, LAB_DEMOS } from "@/lib/labDemos";
 
 gsap.registerPlugin(useGSAP, ScrollTrigger, SplitText);
 
@@ -76,12 +76,17 @@ export default function LabGallery() {
         </p>
       </header>
 
-      <ul className="mx-auto mt-16 grid max-w-5xl gap-6 md:grid-cols-2" style={{ perspective: 1200 }}>
-        {LAB_DEMOS.map((d, i) => (
-          <li key={d.slug} className={i === 0 ? "md:col-span-2" : ""}>
+      {LAB_CATEGORIES.map((cat) => (
+      <section key={cat} className="mx-auto mt-16 max-w-5xl" aria-labelledby={`cat-${cat}`}>
+      <h2 id={`cat-${cat}`} className="lab-sub font-display text-2xl font-bold text-cream/90">
+        {cat} <span className="text-base font-semibold text-cream/40">· {LAB_DEMOS.filter((d) => d.category === cat).length}</span>
+      </h2>
+      <ul className="mt-6 grid gap-6 md:grid-cols-3" style={{ perspective: 1200 }}>
+        {LAB_DEMOS.filter((d) => d.category === cat).map((d) => (
+          <li key={d.slug}>
             <Link
               href={`/lab/${d.slug}`}
-              className="lab-card group relative block overflow-hidden rounded-3xl p-8 ring-1 ring-white/10 transition-shadow will-change-transform hover:shadow-2xl"
+              className="lab-card group relative flex h-full flex-col overflow-hidden rounded-3xl p-7 ring-1 ring-white/10 transition-shadow will-change-transform hover:shadow-2xl"
               style={{ background: `linear-gradient(135deg, ${d.color}33, #1d1830 70%)`, transformStyle: "preserve-3d" }}
             >
               <span aria-hidden className="lab-emoji pointer-events-none absolute -right-4 -bottom-8 text-[9rem] opacity-30 transition-transform group-hover:scale-110">
@@ -90,8 +95,8 @@ export default function LabGallery() {
               <p className="text-sm font-bold tracking-wider uppercase" style={{ color: d.color }}>
                 {d.tagline}
               </p>
-              <h2 className="mt-2 font-display text-3xl font-bold">{d.title}</h2>
-              <p className="mt-3 max-w-md text-cream/70">{d.description}</p>
+              <h3 className="mt-2 font-display text-2xl font-bold">{d.title}</h3>
+              <p className="mt-3 text-sm text-cream/70">{d.description}</p>
               <ul className="mt-5 flex flex-wrap gap-2">
                 {d.tags.map((t) => (
                   <li key={t} className="rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-cream/80">
@@ -99,13 +104,15 @@ export default function LabGallery() {
                   </li>
                 ))}
               </ul>
-              <span className="mt-6 inline-flex items-center gap-2 font-bold" style={{ color: d.color }}>
+              <span className="mt-auto inline-flex items-center gap-2 pt-6 font-bold" style={{ color: d.color }}>
                 Abrir demo <span className="transition-transform group-hover:translate-x-1">→</span>
               </span>
             </Link>
           </li>
         ))}
       </ul>
+      </section>
+      ))}
     </main>
   );
 }

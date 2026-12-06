@@ -93,6 +93,8 @@ export const envState = {
   t: 1,
   /** 0 = sin noche, 1 = noche cerrada. */
   night: 0,
+  /** 0 = seco, 1 = lluvia intensa (transición suave). */
+  rain: 0,
 };
 
 const _a = new Color();

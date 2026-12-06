@@ -136,8 +136,8 @@ export const cv: CV = {
     },
     {
       id: "landing-gsap",
-      title: "TODO · Landing premium con GSAP",
-      description: "Ejemplo: landing con animaciones de scroll, transiciones y microinteracciones.",
+      title: "TODO · Landings premium con GSAP",
+      description: "Ejemplo: 3 landings (café de especialidad, SaaS con IA y resort boutique) con scroll narrativo, parallax, precios animados y microinteracciones.",
       technologies: ["Next.js", "Tailwind CSS", "GSAP"],
       images: [],
       demoUrl: "/lab/landing",
@@ -147,8 +147,8 @@ export const cv: CV = {
     },
     {
       id: "invitacion-web",
-      title: "TODO · Invitación web interactiva",
-      description: "Ejemplo: invitación con cuenta regresiva, música, galería y confirmación de asistencia.",
+      title: "TODO · Invitaciones web interactivas",
+      description: "Ejemplo: 3 invitaciones (boda, XV años y cumpleaños infantil) con cuenta regresiva, música, galería, agregar al calendario y confirmación por WhatsApp.",
       technologies: ["Next.js", "Tailwind CSS", "GSAP"],
       images: [],
       demoUrl: "/lab/invitacion",

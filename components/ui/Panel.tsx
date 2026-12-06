@@ -7,7 +7,7 @@ import { useGSAP } from "@gsap/react";
 import { cv, skillCategoryLabel, type SkillCategory } from "@/data/cv";
 import { INTERACTABLES, interactableById, MILESTONES } from "@/lib/zones";
 import { useGame } from "@/store/useGame";
-import { LAB_DEMOS } from "@/lib/labDemos";
+import { LAB_CATEGORIES, LAB_DEMOS, demoBySlug } from "@/lib/labDemos";
 import { useWorld } from "@/store/useWorld";
 
 gsap.registerPlugin(useGSAP);
@@ -62,7 +62,16 @@ function ProjectBody({ id }: { id: string }) {
       <Chips items={p.technologies} color={p.color} />
       {(p.demoUrl || p.repoUrl) && (
         <div className="mt-6 flex flex-wrap gap-3">
-          {p.demoUrl && (
+          {p.demoUrl && p.demoUrl.startsWith("/lab") && (
+            <button
+              type="button"
+              onClick={() => useGame.getState().openDemo(p.demoUrl!, demoBySlug(p.demoUrl!.replace("/lab/", ""))?.title ?? clean(p.title))}
+              className="rounded-xl bg-ink px-4 py-2.5 font-bold text-cream"
+            >
+              ▶ Ver demo aquí
+            </button>
+          )}
+          {p.demoUrl && !p.demoUrl.startsWith("/lab") && (
             <a href={p.demoUrl} target="_blank" rel="noopener" className="rounded-xl bg-ink px-4 py-2.5 font-bold text-cream">
               Ver demo ↗
             </a>
@@ -250,11 +259,18 @@ function LabBody() {
       <h2 id="panel-title" className="mt-2 font-display text-3xl font-bold">
         Laboratorio
       </h2>
-      <p className="mt-2 text-ink/70">Demos en vivo de lo que construyo. Ábrelas y vuelve a la isla cuando quieras.</p>
-      <ul className="mt-5 grid gap-2">
-        {LAB_DEMOS.map((d) => (
+      <p className="mt-2 text-ink/70">Demos en vivo de lo que construyo. Se abren aquí mismo: pulsa «Volver al juego» y sigues donde estabas.</p>
+      {LAB_CATEGORIES.map((cat) => (
+      <section key={cat} className="mt-5">
+      <h3 className="mb-2 text-xs font-bold tracking-wider text-ink/50 uppercase">{cat}</h3>
+      <ul className="grid gap-2">
+        {LAB_DEMOS.filter((d) => d.category === cat).map((d) => (
           <li key={d.slug}>
-            <Link href={`/lab/${d.slug}`} className="flex items-center gap-4 rounded-2xl p-3 ring-1 ring-ink/10 transition hover:-translate-y-0.5 hover:ring-ink/25">
+            <button
+              type="button"
+              onClick={() => useGame.getState().openDemo(`/lab/${d.slug}`, d.title)}
+              className="flex w-full items-center gap-4 rounded-2xl p-3 text-left ring-1 ring-ink/10 transition hover:-translate-y-0.5 hover:ring-ink/25"
+            >
               <span className="grid size-12 shrink-0 place-items-center rounded-xl text-2xl" style={{ background: `${d.color}22` }} aria-hidden>
                 {d.emoji}
               </span>
@@ -263,15 +279,21 @@ function LabBody() {
                 <span className="block truncate text-sm text-ink/60">{d.tagline}</span>
               </span>
               <span className="ml-auto font-bold" style={{ color: d.color }} aria-hidden>
-                →
+                ▶
               </span>
-            </Link>
+            </button>
           </li>
         ))}
       </ul>
-      <Link href="/lab" className="mt-5 block rounded-2xl bg-ink px-5 py-3 text-center font-bold text-cream">
+      </section>
+      ))}
+      <button
+        type="button"
+        onClick={() => useGame.getState().openDemo("/lab", "Laboratorio")}
+        className="mt-5 block w-full rounded-2xl bg-ink px-5 py-3 text-center font-bold text-cream"
+      >
         Ver todo el Laboratorio
-      </Link>
+      </button>
     </>
   );
 }

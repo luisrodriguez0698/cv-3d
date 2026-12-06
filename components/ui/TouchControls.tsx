@@ -4,8 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { input, touch } from "@/lib/input";
 import { useGame } from "@/store/useGame";
 
-const RADIUS = 56;
-
 /** ¿Pantalla táctil? (se decide en el navegador). */
 export function useIsTouch() {
   const [isTouch, setIsTouch] = useState(false);
@@ -19,115 +17,186 @@ export function useIsTouch() {
   return isTouch;
 }
 
-/** Joystick analógico: Y = acelerar/frenar, X = girar. */
-function Joystick() {
-  const base = useRef<HTMLDivElement>(null);
-  const knob = useRef<HTMLDivElement>(null);
-  const pointerId = useRef<number | null>(null);
+/** Estado de cada control táctil; se combina en `touch` en cada cambio. */
+const pressed = { left: false, right: false, gas: false, brake: false };
 
-  const update = (clientX: number, clientY: number) => {
-    const el = base.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    let dx = clientX - (r.left + r.width / 2);
-    let dy = clientY - (r.top + r.height / 2);
-    const len = Math.hypot(dx, dy);
-    if (len > RADIUS) {
-      dx = (dx / len) * RADIUS;
-      dy = (dy / len) * RADIUS;
-    }
-    if (knob.current) knob.current.style.transform = `translate(${dx}px, ${dy}px)`;
-    // Zona muerta pequeña para no derrapar sin querer.
-    const dead = (v: number) => (Math.abs(v) < 0.12 ? 0 : v);
-    touch.throttle = dead(-dy / RADIUS);
-    touch.steer = dead(-dx / RADIUS);
-    touch.active = true;
-  };
-
-  const release = () => {
-    pointerId.current = null;
-    touch.throttle = 0;
-    touch.steer = 0;
-    touch.active = false;
-    if (knob.current) knob.current.style.transform = "translate(0px, 0px)";
-  };
-
-  useEffect(() => release, []);
-
-  return (
-    <div
-      ref={base}
-      className="pointer-events-auto relative grid size-36 touch-none place-items-center rounded-full bg-white/25 ring-2 ring-white/50 backdrop-blur"
-      onPointerDown={(e) => {
-        pointerId.current = e.pointerId;
-        e.currentTarget.setPointerCapture(e.pointerId);
-        update(e.clientX, e.clientY);
-      }}
-      onPointerMove={(e) => {
-        if (pointerId.current === e.pointerId) update(e.clientX, e.clientY);
-      }}
-      onPointerUp={release}
-      onPointerCancel={release}
-      role="application"
-      aria-label="Joystick: arriba acelera, abajo frena, a los lados gira"
-    >
-      <span className="pointer-events-none absolute top-2 text-xs font-bold text-white/80">▲</span>
-      <span className="pointer-events-none absolute bottom-2 text-xs font-bold text-white/80">▼</span>
-      <div ref={knob} className="pointer-events-none size-16 rounded-full bg-white shadow-xl ring-4 ring-coral/70 transition-transform duration-75" />
-    </div>
-  );
+function syncTouch() {
+  touch.steer = (pressed.left ? 1 : 0) - (pressed.right ? 1 : 0);
+  touch.throttle = (pressed.gas ? 1 : 0) - (pressed.brake ? 1 : 0);
+  touch.active = pressed.left || pressed.right || pressed.gas || pressed.brake;
 }
 
-function HoldButton({ label, onChange, className }: { label: string; onChange: (down: boolean) => void; className: string }) {
+const buzz = () => {
+  if ("vibrate" in navigator) navigator.vibrate(8);
+};
+
+/**
+ * Botón que se mantiene pulsado. Cada botón captura su propio dedo, así se puede
+ * girar y acelerar a la vez (multitáctil).
+ */
+function Hold({
+  onChange,
+  className,
+  style,
+  label,
+  children,
+}: {
+  onChange: (down: boolean) => void;
+  className: string;
+  style?: React.CSSProperties;
+  label: string;
+  children: React.ReactNode;
+}) {
+  const [down, setDown] = useState(false);
+  const set = (v: boolean) => {
+    setDown(v);
+    onChange(v);
+  };
   return (
     <button
       type="button"
-      className={`pointer-events-auto grid touch-none place-items-center rounded-full font-display font-bold text-white shadow-xl select-none active:scale-95 ${className}`}
+      aria-label={label}
+      className={`pointer-events-auto touch-none select-none transition-[transform,filter,background-color] duration-75 ${down ? "scale-95 brightness-125" : ""} ${className}`}
+      style={style}
       onPointerDown={(e) => {
         e.currentTarget.setPointerCapture(e.pointerId);
-        onChange(true);
+        buzz();
+        set(true);
       }}
-      onPointerUp={() => onChange(false)}
-      onPointerCancel={() => onChange(false)}
+      onPointerUp={() => set(false)}
+      onPointerCancel={() => set(false)}
+      onLostPointerCapture={() => set(false)}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {label}
+      {children}
     </button>
   );
 }
 
-/** Controles en pantalla para móvil y tablet. */
+/** Flecha ◀ ▶ grande y translúcida (como en los juegos de carreras). */
+function Arrow({ dir }: { dir: "left" | "right" }) {
+  return (
+    <Hold
+      label={dir === "left" ? "Girar a la izquierda" : "Girar a la derecha"}
+      onChange={(d) => {
+        pressed[dir] = d;
+        syncTouch();
+      }}
+      className="grid place-items-center rounded-[28%] bg-white/15 ring-2 ring-white/40 backdrop-blur-sm"
+      style={{ width: "var(--btn-xl)", height: "var(--btn-xl)" }}
+    >
+      <svg viewBox="0 0 24 24" className="w-1/2 drop-shadow" aria-hidden>
+        <path d={dir === "left" ? "M15 4 L7 12 L15 20" : "M9 4 L17 12 L9 20"} fill="none" stroke="white" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </Hold>
+  );
+}
+
+/** Pedal con estrías (freno / acelerador). */
+function Pedal({ kind }: { kind: "gas" | "brake" }) {
+  const gas = kind === "gas";
+  return (
+    <Hold
+      label={gas ? "Acelerar" : "Frenar / marcha atrás"}
+      onChange={(d) => {
+        pressed[kind] = d;
+        syncTouch();
+      }}
+      className={`relative flex flex-col items-center justify-end overflow-hidden rounded-2xl pb-[6%] ring-2 backdrop-blur-sm ${gas ? "bg-mint/25 ring-mint/70" : "bg-coral/25 ring-coral/70"}`}
+      style={{ width: "var(--pedal-w)", height: gas ? "var(--pedal-gas-h)" : "var(--pedal-brake-h)" }}
+    >
+      {/* Estrías antideslizantes */}
+      <span
+        aria-hidden
+        className="absolute inset-x-[16%] top-[10%] bottom-[30%] rounded-md opacity-70"
+        style={{ background: "repeating-linear-gradient(180deg, rgba(255,255,255,0.55) 0 4px, transparent 4px 11px)" }}
+      />
+      <span className="relative font-display text-[clamp(10px,2.6vh,14px)] font-bold tracking-wider text-white uppercase drop-shadow">{gas ? "Gas" : "Freno"}</span>
+    </Hold>
+  );
+}
+
+/** Botón redondo (derrape, R, claxon). */
+function Round({ label, aria, onChange, size, className = "" }: { label: React.ReactNode; aria: string; onChange: (d: boolean) => void; size: string; className?: string }) {
+  return (
+    <Hold label={aria} onChange={onChange} className={`grid place-items-center rounded-full font-display font-bold text-white shadow-lg ring-2 ring-white/40 backdrop-blur-sm ${className}`} style={{ width: size, height: size }}>
+      {label}
+    </Hold>
+  );
+}
+
+/** Controles en pantalla para móvil (pensados para horizontal). */
 export default function TouchControls() {
   const isTouch = useIsTouch();
   const phase = useGame((s) => s.phase);
   const openPanel = useGame((s) => s.openPanel);
+
+  // Soltar todo si los controles desaparecen (panel abierto, etc.).
+  useEffect(() => {
+    if (openPanel) {
+      pressed.left = pressed.right = pressed.gas = pressed.brake = false;
+      touch.handbrake = false;
+      touch.horn = false;
+      syncTouch();
+    }
+  }, [openPanel]);
+
   if (!isTouch || phase !== "playing" || openPanel) return null;
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
-      <Joystick />
-      <div className="flex items-end gap-3">
-        <HoldButton
-          label="📯"
-          className="size-14 bg-sun/90 text-xl ring-2 ring-white/40"
-          onChange={(down) => {
-            touch.horn = down;
-          }}
-        />
-        <HoldButton
-          label="R"
-          className="size-14 bg-ink/70 text-lg ring-2 ring-white/40"
-          onChange={(down) => {
-            if (down) input.resetRequested = true;
-          }}
-        />
-        <HoldButton
-          label="Derrape"
-          className="size-24 bg-coral/90 text-sm ring-4 ring-white/40"
-          onChange={(down) => {
-            touch.handbrake = down;
-          }}
-        />
+    <div
+      className="pointer-events-none absolute inset-0 z-30"
+      style={
+        {
+          // Tamaños relativos a la altura (en horizontal la altura es lo que escasea).
+          "--btn-xl": "clamp(64px, 23vh, 118px)",
+          "--pedal-w": "clamp(56px, 15vh, 84px)",
+          "--pedal-gas-h": "clamp(110px, 38vh, 200px)",
+          "--pedal-brake-h": "clamp(80px, 25vh, 132px)",
+        } as React.CSSProperties
+      }
+    >
+      {/* Izquierda: dirección */}
+      <div className="absolute bottom-[max(14px,env(safe-area-inset-bottom))] left-[max(16px,env(safe-area-inset-left))] flex items-end gap-[3vh]">
+        <Arrow dir="left" />
+        <Arrow dir="right" />
+      </div>
+
+      {/* Derecha: acciones + pedales */}
+      <div className="absolute right-[max(16px,env(safe-area-inset-right))] bottom-[max(14px,env(safe-area-inset-bottom))] flex items-end gap-[2.5vh]">
+        <div className="flex flex-col items-center gap-[2.5vh]">
+          <div className="flex gap-[2vh]">
+            <Round
+              aria="Enderezar el coche"
+              label={<span className="text-[clamp(12px,3.2vh,18px)]">R</span>}
+              size="clamp(38px, 12vh, 58px)"
+              className="bg-ink/55"
+              onChange={(d) => {
+                if (d) input.resetRequested = true;
+              }}
+            />
+            <Round
+              aria="Claxon"
+              label={<span className="text-[clamp(14px,3.6vh,20px)]">📯</span>}
+              size="clamp(38px, 12vh, 58px)"
+              className="bg-sun/60"
+              onChange={(d) => {
+                touch.horn = d;
+              }}
+            />
+          </div>
+          <Round
+            aria="Derrape (freno de mano)"
+            label={<span className="text-[clamp(10px,2.5vh,13px)] tracking-wide uppercase">Derrape</span>}
+            size="clamp(58px, 19vh, 96px)"
+            className="bg-grape/55"
+            onChange={(d) => {
+              touch.handbrake = d;
+            }}
+          />
+        </div>
+        <Pedal kind="brake" />
+        <Pedal kind="gas" />
       </div>
     </div>
   );

@@ -13,8 +13,8 @@ const _look = new Vector3();
 const _lookCurrent = new Vector3();
 
 /** Elevación base de la cámara de persecución (≈ altura 3.1 a 7.2 m). */
-const BASE_PITCH = Math.atan2(3.1, 7.2);
-const BASE_DIST = Math.hypot(3.1, 7.2);
+const BASE_PITCH = Math.atan2(3.5, 7.8);
+const BASE_DIST = Math.hypot(3.5, 7.8);
 
 function lerpAngle(a: number, b: number, t: number) {
   let d = b - a;
@@ -150,7 +150,7 @@ export default function ChaseCamera() {
 
     // Mirar un poco por delante del coche solo cuando la cámara está detrás de él.
     const lead = 3 * Math.max(0, Math.cos(cc.yawOffset));
-    _look.set(p.x + Math.sin(yaw.current) * lead, p.y + 1, p.z + Math.cos(yaw.current) * lead);
+    _look.set(p.x + Math.sin(yaw.current) * lead, p.y + 1.3, p.z + Math.cos(yaw.current) * lead);
 
     if (!initialized.current) {
       camera.position.copy(_desired);

@@ -122,6 +122,9 @@ function DayNight({ sky, sun, hemi }: { sky: ShaderMaterial; sun: React.RefObjec
     // Transición de ~2.5 s entre ambientes contiguos.
     envState.t += Math.sign(delta) * Math.min(Math.abs(delta), dt * 0.8);
     envState.night = Math.min(1, Math.max(0, envState.t - 1));
+    const rainTarget = useGame.getState().raining ? 1 : 0;
+    envState.rain += Math.sign(rainTarget - envState.rain) * Math.min(Math.abs(rainTarget - envState.rain), dt * 0.4);
+    const rain = envState.rain;
 
     const { col, num, dir } = sampleEnv(envState.t);
     const u = sky.uniforms;
@@ -130,28 +133,38 @@ function DayNight({ sky, sun, hemi }: { sky: ShaderMaterial; sun: React.RefObjec
     col("skyHorizon", u.uHorizon!.value as Color);
     col("halo", u.uHalo!.value as Color);
     col("disc", u.uDisc!.value as Color);
-    u.uStars!.value = num("stars");
+    u.uStars!.value = num("stars") * (1 - rain);
+    // Nubes de tormenta: el cielo se vuelve gris.
+    if (rain > 0) {
+      tmp.set(envState.night > 0.5 ? "#151a26" : "#7c8594");
+      (u.uTop!.value as Color).lerp(tmp, rain * 0.85);
+      (u.uMiddle!.value as Color).lerp(tmp, rain * 0.85);
+      (u.uHorizon!.value as Color).lerp(tmp, rain * 0.75);
+      (u.uHalo!.value as Color).multiplyScalar(1 - rain * 0.9);
+      (u.uDisc!.value as Color).multiplyScalar(1 - rain * 0.95);
+    }
     SUN_DIR.copy(dir);
 
-    if (scene.background instanceof Color) col("skyHorizon", scene.background);
+    if (scene.background instanceof Color) scene.background.copy(u.uHorizon!.value as Color);
     if (scene.fog instanceof Fog) {
       col("fog", scene.fog.color);
-      scene.fog.near = num("fogNear");
-      scene.fog.far = num("fogFar");
+      if (rain > 0) scene.fog.color.lerp(tmp, rain * 0.7);
+      scene.fog.near = num("fogNear") * (1 - rain * 0.6);
+      scene.fog.far = num("fogFar") * (1 - rain * 0.45);
     }
     scene.environmentIntensity = num("envIntensity");
 
     const s = sun.current;
     if (s) {
       col("sunColor", s.color);
-      s.intensity = num("sunIntensity");
+      s.intensity = num("sunIntensity") * (1 - rain * 0.65);
     }
     const h = hemi.current;
     if (h) {
       col("hemiSky", h.color);
       col("hemiGround", tmp);
       h.groundColor.copy(tmp);
-      h.intensity = num("hemiIntensity");
+      h.intensity = num("hemiIntensity") * (1 - rain * 0.3);
     }
   }, -25);
 

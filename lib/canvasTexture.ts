@@ -166,6 +166,27 @@ export function windowsTexture(cols: number, rows: number, lit: string) {
   });
 }
 
+/**
+ * Resplandor radial blanco con caída suave (tipo inverso del cuadrado): para reflejos de luz
+ * en el suelo sin el borde duro de un círculo plano. Se tiñe con el color del material.
+ */
+let glowCache: CanvasTexture | null = null;
+export function glowTexture() {
+  if (glowCache) return glowCache;
+  glowCache = make(256, 256, (ctx) => {
+    const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10;
+      // Caída física aproximada: intensa en el centro, larga cola suave.
+      const a = Math.pow(1 - t, 2.4) * (1 / (1 + t * t * 6));
+      g.addColorStop(t, `rgba(255,255,255,${a.toFixed(3)})`);
+    }
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 256, 256);
+  });
+  return glowCache;
+}
+
 /** Línea de meta a cuadros. */
 export function checkerTexture() {
   const t = make(256, 64, (ctx) => {

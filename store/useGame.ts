@@ -37,7 +37,14 @@ interface GameState {
   /** performance.now() a partir del cual el motor empuja (tras el arranque). */
   engineReadyAt: number;
   lightsOn: boolean;
+  /** Índice de color del underglow (0 = apagado). */
+  underglow: number;
   timeOfDay: TimeOfDay;
+  raining: boolean;
+  /** Demo del Laboratorio abierta encima del juego (el mundo queda en pausa). */
+  demo: { url: string; title: string } | null;
+  /** Panel que estaba abierto al abrir la demo (se restaura al volver). */
+  demoReturnPanel: string | null;
 
   setPhase: (phase: Phase) => void;
   setQuality: (q: Quality) => void;
@@ -52,7 +59,11 @@ interface GameState {
   pushSkillToast: (t: Omit<SkillToast, "id">) => void;
   setEngine: (on: boolean, readyAt: number) => void;
   setLights: (on: boolean) => void;
+  setUnderglow: (i: number) => void;
   setTimeOfDay: (t: TimeOfDay) => void;
+  setRaining: (v: boolean) => void;
+  openDemo: (url: string, title: string) => void;
+  closeDemo: () => void;
 }
 
 export const useGame = create<GameState>()((set) => ({
@@ -70,7 +81,11 @@ export const useGame = create<GameState>()((set) => ({
   engineOn: true,
   engineReadyAt: 0,
   lightsOn: false,
+  underglow: 0,
   timeOfDay: 1,
+  raining: false,
+  demo: null,
+  demoReturnPanel: null,
 
   setPhase: (phase) => set({ phase }),
   setQuality: (quality) => set({ quality }),
@@ -83,7 +98,11 @@ export const useGame = create<GameState>()((set) => ({
   setNearby: (nearby) => set({ nearby }),
   setEngine: (engineOn, engineReadyAt) => set({ engineOn, engineReadyAt }),
   setLights: (lightsOn) => set({ lightsOn }),
+  setUnderglow: (underglow) => set({ underglow }),
   setTimeOfDay: (timeOfDay) => set({ timeOfDay }),
+  setRaining: (raining) => set({ raining }),
+  openDemo: (url, title) => set((s) => ({ demo: { url, title }, demoReturnPanel: s.openPanel, openPanel: "demo" })),
+  closeDemo: () => set((s) => ({ demo: null, openPanel: s.demoReturnPanel, demoReturnPanel: null })),
   pushSkillToast: (t) => {
     const id = toastId++;
     // Máximo 3 a la vez; cada uno se va solo a los 3 s.

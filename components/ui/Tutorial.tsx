@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import gsap from "gsap";
 import { useGame } from "@/store/useGame";
+import { useIsTouch } from "./TouchControls";
 
 export const TUTORIAL_KEY = "cv3d:tutorial:v1";
 export const TUTORIAL_ID = "tutorial";
@@ -37,10 +38,22 @@ const STEPS = [
   { keys: ["R"], text: "Enderezar el coche si vuelcas" },
   { keys: ["🖱️", "C"], text: "Arrastra para mover la cámara · C para centrarla" },
   { keys: ["I", "L"], text: "Encender / apagar el motor y las luces" },
-  { keys: ["N"], text: "Cambiar entre día, atardecer y noche" },
+  { keys: ["N", "U", "T"], text: "Día / noche · luz neón · lluvia" },
+  { keys: ["🎯"], text: "Sigue la flecha: recorre mi CV, busca 10 tokens </> y logros" },
+];
+
+/** Versión táctil: botones en pantalla en lugar de teclas. */
+const TOUCH_STEPS = [
+  { keys: ["◀", "▶"], text: "Girar" },
+  { keys: ["Gas", "Freno"], text: "Acelerar · frenar y marcha atrás" },
+  { keys: ["Derrape"], text: "Freno de mano para derrapar" },
+  { keys: ["👆"], text: "Toca el aviso para ver la información" },
+  { keys: ["R"], text: "Enderezar el coche si vuelcas" },
+  { keys: ["☰"], text: "Menú: zonas, luces, día / noche, lluvia, misión" },
 ];
 
 export default function Tutorial() {
+  const isTouch = useIsTouch();
   const open = useGame((s) => s.openPanel === TUTORIAL_ID);
   const card = useRef<HTMLDivElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
@@ -56,7 +69,7 @@ export default function Tutorial() {
 
   return (
     <div className="absolute inset-0 z-40 grid place-items-center bg-ink/40 p-4 backdrop-blur-[2px]">
-      <div ref={card} role="dialog" aria-modal="true" aria-labelledby="tut-title" className="w-full max-w-md rounded-3xl bg-white p-7 text-ink shadow-2xl">
+      <div ref={card} role="dialog" aria-modal="true" aria-labelledby="tut-title" className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-7 text-ink shadow-2xl">
         <p className="text-4xl" aria-hidden>
           🚗💨
         </p>
@@ -64,10 +77,10 @@ export default function Tutorial() {
           ¡Bienvenido a mi isla!
         </h2>
         <p className="mt-2 text-ink/70">
-          Cada zona es una parte de mi CV. Conduce hasta las vallas, edificios y bloques, y pulsa <span className="kbd">E</span> para ver los detalles.
+          Cada zona es una parte de mi CV. Conduce hasta las vallas, edificios y bloques, y {isTouch ? "toca el aviso" : <>pulsa <span className="kbd">E</span></>} para ver los detalles.
         </p>
         <ul className="mt-5 space-y-2.5">
-          {STEPS.map((s) => (
+          {(isTouch ? TOUCH_STEPS : STEPS).map((s) => (
             <li key={s.text} className="flex items-center gap-3 text-sm">
               <span className="flex min-w-24 gap-1">
                 {s.keys.map((k) => (

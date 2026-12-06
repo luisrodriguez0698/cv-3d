@@ -45,6 +45,8 @@ export const metadata: Metadata = {
   },
   twitter: { card: "summary_large_image", title: `${profile.name} — CV interactivo 3D`, description },
   alternates: { canonical: "/" },
+  // "Agregar a inicio" en iPhone: abre sin barras del navegador.
+  appleWebApp: { capable: true, title: "CV 3D Luis", statusBarStyle: "black-translucent" },
 };
 
 export const viewport: Viewport = {

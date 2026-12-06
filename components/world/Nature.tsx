@@ -5,9 +5,11 @@ import { useFrame } from "@react-three/fiber";
 import { CylinderCollider, RigidBody, type CollisionEnterPayload } from "@react-three/rapier";
 import {
   AdditiveBlending,
-  CircleGeometry,
   Color,
+  DoubleSide,
   MeshBasicMaterial,
+  PlaneGeometry,
+  PointLight,
   ConeGeometry,
   CylinderGeometry,
   Group,
@@ -20,6 +22,7 @@ import {
 import { ISLAND_RADIUS, LAMPS, isFreeSpot, seededRandom } from "@/lib/world";
 import { carState } from "@/lib/carState";
 import { envState } from "@/lib/environment";
+import { glowTexture } from "@/lib/canvasTexture";
 import { heightAt } from "@/lib/terrain";
 import { emitParticles } from "./fx/Particles";
 import { useGame, type Quality } from "@/store/useGame";
@@ -57,8 +60,16 @@ const bulbGeo = new IcosahedronGeometry(0.34, 1);
 const postMat = new MeshStandardMaterial({ color: "#2c2838", roughness: 0.6, metalness: 0.4 });
 const bulbMat = new MeshStandardMaterial({ color: "#fff3c9", emissive: "#ffd27a", emissiveIntensity: 3, toneMapped: false });
 const deadBulbMat = new MeshStandardMaterial({ color: "#6b6570", roughness: 0.5 });
-const poolGeo = new CircleGeometry(4.2, 24).rotateX(-Math.PI / 2);
-const poolMat = new MeshBasicMaterial({ color: "#ffcf7a", transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, toneMapped: false });
+// Resplandor en el suelo (lejos del coche): degradado suave, nada de círculo plano.
+const poolGeo = new PlaneGeometry(13, 13).rotateX(-Math.PI / 2);
+const poolMat = new MeshBasicMaterial({ color: "#ffb75e", transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, toneMapped: false });
+// Halo alrededor de la bombilla (visible a distancia, lo recoge el bloom).
+const haloGeo = new PlaneGeometry(2.6, 2.6);
+const haloMat = new MeshBasicMaterial({ color: "#ffd59a", transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, toneMapped: false });
+// Pantalla de la farola.
+const shadeGeo = new ConeGeometry(0.55, 0.45, 10, 1, true);
+const shadeMat = new MeshStandardMaterial({ color: "#2c2838", roughness: 0.5, metalness: 0.5, side: DoubleSide });
+const LAMP_LIGHT_COLOR = "#ffc47a";
 
 /** Posiciones deterministas de árboles (se comparten entre visuales y colisiones). */
 export function useTrees(): TreeData[] {
@@ -321,27 +332,113 @@ function Lamps() {
     o.position.set(l.x, 4.6, l.z);
     if (broken.has(i)) hide(o);
   });
-  // Charco de luz bajo cada farola (solo visible de noche).
+  const shades = useRef<InstancedMesh>(null);
+  useInstances(shades, LAMPS.length, (o, i) => {
+    const l = LAMPS[i]!;
+    o.position.set(l.x, 4.85, l.z);
+    if (broken.has(i)) hide(o);
+  });
+  // Resplandor suave en el suelo bajo cada farola.
   const pools = useRef<InstancedMesh>(null);
   useInstances(pools, LAMPS.length, (o, i) => {
     const l = LAMPS[i]!;
-    o.position.set(l.x, 0.09, l.z);
+    o.position.set(l.x, 0.08, l.z);
     if (broken.has(i)) hide(o);
   });
+  // Halos de las bombillas: miran siempre a la cámara.
+  const halos = useRef<InstancedMesh>(null);
+  const dummy = useMemo(() => new Object3D(), []);
 
-  useFrame(() => {
+  useMemo(() => {
+    const tex = glowTexture();
+    poolMat.map = tex;
+    haloMat.map = tex;
+    poolMat.needsUpdate = true;
+    haloMat.needsUpdate = true;
+  }, []);
+
+  useFrame(({ camera }) => {
     const n = envState.night;
-    bulbMat.emissiveIntensity = 3 + n * 6;
-    poolMat.opacity = n * 0.32;
+    bulbMat.emissiveIntensity = 2 + n * 9;
+    poolMat.opacity = n * 0.55;
+    haloMat.opacity = n * 0.85;
     if (pools.current) pools.current.visible = n > 0.01;
+    const h = halos.current;
+    if (!h) return;
+    h.visible = n > 0.01;
+    if (!h.visible) return;
+    for (let i = 0; i < LAMPS.length; i++) {
+      const l = LAMPS[i]!;
+      dummy.position.set(l.x, 4.55, l.z);
+      dummy.quaternion.copy(camera.quaternion);
+      dummy.scale.setScalar(broken.has(i) ? 0 : 1);
+      dummy.updateMatrix();
+      h.setMatrixAt(i, dummy.matrix);
+    }
+    h.instanceMatrix.needsUpdate = true;
   });
 
   return (
     <group>
       <instancedMesh ref={posts} args={[postGeo, postMat, LAMPS.length]} castShadow />
+      <instancedMesh ref={shades} args={[shadeGeo, shadeMat, LAMPS.length]} castShadow />
       <instancedMesh ref={bulbs} args={[bulbGeo, bulbMat, LAMPS.length]} />
       <instancedMesh ref={pools} args={[poolGeo, poolMat, LAMPS.length]} renderOrder={1} />
+      <instancedMesh ref={halos} args={[haloGeo, haloMat, LAMPS.length]} renderOrder={2} frustumCulled={false} />
+      <LampLights />
     </group>
+  );
+}
+
+/**
+ * Luz real de las farolas: un grupo fijo de PointLights que se asigna a las farolas más
+ * cercanas al coche (cantidad fija = sin recompilar shaders). Iluminan suelo, coche y objetos.
+ */
+const LAMP_LIGHTS: Record<Quality, number> = { high: 8, medium: 4, low: 0 };
+
+function LampLights() {
+  const quality = useGame((s) => s.quality);
+  const broken = useWorld((s) => s.brokenLamps);
+  const count = LAMP_LIGHTS[quality];
+  const lights = useRef<(PointLight | null)[]>([]);
+  const acc = useRef(1);
+  const targets = useRef<number[]>([]);
+
+  useFrame((_, dt) => {
+    const n = envState.night;
+    acc.current += dt;
+    // Reasignar a las farolas más cercanas 4 veces por segundo.
+    if (acc.current > 0.25) {
+      acc.current = 0;
+      const { x, z } = carState.position;
+      targets.current = LAMPS.map((l, i) => ({ i, d: (l.x - x) ** 2 + (l.z - z) ** 2 }))
+        .filter((e) => !broken.has(e.i))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, count)
+        .map((e) => e.i);
+    }
+    lights.current.forEach((pl, k) => {
+      if (!pl) return;
+      const idx = targets.current[k];
+      if (idx === undefined || n < 0.01) {
+        pl.intensity = 0;
+        return;
+      }
+      const l = LAMPS[idx]!;
+      pl.position.set(l.x, 4.4, l.z);
+      // Atenuar las más lejanas del grupo para que no "salten" al reasignarse.
+      const d = Math.hypot(l.x - carState.position.x, l.z - carState.position.z);
+      const fade = 1 - Math.min(1, Math.max(0, (d - 45) / 25));
+      pl.intensity = 140 * n * fade;
+    });
+  });
+
+  return (
+    <>
+      {Array.from({ length: count }, (_, k) => (
+        <pointLight key={k} ref={(el) => void (lights.current[k] = el)} color={LAMP_LIGHT_COLOR} intensity={0} distance={20} decay={1.7} />
+      ))}
+    </>
   );
 }
 

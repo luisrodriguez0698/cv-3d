@@ -5,6 +5,7 @@ import { gameAudio } from "@/lib/audio";
 import { carState } from "@/lib/carState";
 import { hornPressed, input } from "@/lib/input";
 import { useGame } from "@/store/useGame";
+import { envState } from "@/lib/environment";
 
 /** Alimenta el sintetizador con el estado del coche en cada frame. */
 export default function CarAudio() {
@@ -18,6 +19,7 @@ export default function CarAudio() {
       horn: hornPressed(),
       paused: useGame.getState().openPanel !== null,
       engineOn: useGame.getState().engineOn,
+      rain: envState.rain,
     });
   });
   return null;

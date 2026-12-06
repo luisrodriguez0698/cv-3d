@@ -17,6 +17,7 @@ import { Ramps, ZoneColliders, ZoneVisuals } from "./Props";
 import { TerrainColliders, TerrainVisuals } from "./Terrain";
 import { ZonesPhysics, ZonesVisuals } from "./zones";
 import CarAudio from "./car/CarAudio";
+import Fun from "./Fun";
 import { useGame, type Quality } from "@/store/useGame";
 
 const DPR: Record<Quality, [number, number]> = {
@@ -60,6 +61,7 @@ function World() {
       <Particles />
       <ChaseCamera />
       <CarAudio />
+      <Fun />
     </>
   );
 }
@@ -67,9 +69,11 @@ function World() {
 export default function Experience() {
   const quality = useGame((s) => s.quality);
   const setQuality = useGame((s) => s.setQuality);
+  const demoOpen = useGame((s) => s.demo !== null);
 
   return (
     <Canvas
+      frameloop={demoOpen ? "never" : "always"}
       shadows={quality !== "low" ? "percentage" : false}
       dpr={DPR[quality]}
       camera={{ fov: 55, near: 0.3, far: 900, position: [0, 6, 20] }}

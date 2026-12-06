@@ -14,6 +14,7 @@ import {
   type WebGLProgramParametersWithUniforms,
 } from "three";
 import { ISLAND_RADIUS, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, ROAD_WIDTH, seededRandom } from "@/lib/world";
+import { envState } from "@/lib/environment";
 import { BEACH_START, TERRAIN_SEGMENTS, TERRAIN_SIZE, heightAt, heightfieldData } from "@/lib/terrain";
 
 /** Suelo low-poly con colores por triángulo: césped, roca en pendientes, nieve en cimas y arena. */
@@ -160,7 +161,15 @@ function Roads() {
     mesh.computeBoundingSphere();
   }, [dashData]);
 
-  const asphalt = "#4b4656";
+  // Asfalto compartido: con lluvia baja la rugosidad y se oscurece (efecto mojado con reflejos).
+  useFrame(() => {
+    const r = envState.rain;
+    for (const m of [asphaltMat, asphaltRingMat]) {
+      m.roughness = 0.9 - r * 0.72;
+      m.metalness = r * 0.25;
+      m.color.set("#4b4656").multiplyScalar(1 - r * 0.35);
+    }
+  });
 
   return (
     <group>
@@ -176,7 +185,7 @@ function Roads() {
       {/* Anillo */}
       <mesh rotation-x={-Math.PI / 2} position={[0, 0.04, 0]} receiveShadow>
         <ringGeometry args={[RING_RADIUS - ROAD_WIDTH / 2, RING_RADIUS + ROAD_WIDTH / 2, 160, 1]} />
-        <meshStandardMaterial color={asphalt} roughness={0.9} side={DoubleSide} />
+        <primitive object={asphaltRingMat} attach="material" />
       </mesh>
       {[-1, 1].map((s) => (
         <mesh key={s} rotation-x={-Math.PI / 2} position={[0, 0.05, 0]}>
@@ -194,7 +203,7 @@ function Roads() {
           <group key={i} position={[(ax + bx) / 2, 0, (az + bz) / 2]} rotation-y={yaw}>
             <mesh rotation-x={-Math.PI / 2} position={[0, 0.045, 0]} receiveShadow>
               <planeGeometry args={[ROAD_WIDTH, len]} />
-              <meshStandardMaterial color={asphalt} roughness={0.9} />
+              <primitive object={asphaltMat} attach="material" />
             </mesh>
             {[-1, 1].map((s) => (
               <mesh key={s} rotation-x={-Math.PI / 2} position={[(s * ROAD_WIDTH) / 2, 0.055, 0]}>
@@ -212,6 +221,9 @@ function Roads() {
     </group>
   );
 }
+
+const asphaltMat = new MeshStandardMaterial({ color: "#4b4656", roughness: 0.9 });
+const asphaltRingMat = new MeshStandardMaterial({ color: "#4b4656", roughness: 0.9, side: DoubleSide });
 
 /** Suelo físico y muro invisible alrededor de la isla. */
 function TerrainColliders() {

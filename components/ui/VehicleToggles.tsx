@@ -1,7 +1,7 @@
 "use client";
 
 import { useGame } from "@/store/useGame";
-import { cycleTimeOfDay, toggleEngine, toggleLights } from "@/lib/vehicle";
+import { UNDERGLOW_COLORS, cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleLights, toggleRain } from "@/lib/vehicle";
 import { TIME_LABEL } from "@/lib/environment";
 
 /** Botones de motor y luces (también teclas I y L). */
@@ -9,6 +9,9 @@ export default function VehicleToggles() {
   const engineOn = useGame((s) => s.engineOn);
   const lightsOn = useGame((s) => s.lightsOn);
   const timeOfDay = useGame((s) => s.timeOfDay);
+  const underglow = useGame((s) => s.underglow);
+  const raining = useGame((s) => s.raining);
+  const ugColor = UNDERGLOW_COLORS[underglow] ?? null;
   const nextTime = TIME_LABEL[((timeOfDay + 1) % 3) as 0 | 1 | 2];
   const base = "pointer-events-auto grid size-9 place-items-center rounded-full text-base shadow-lg backdrop-blur transition-colors";
   return (
@@ -42,6 +45,19 @@ export default function VehicleToggles() {
       <button
         type="button"
         onClick={(e) => {
+          cycleUnderglow();
+          e.currentTarget.blur();
+        }}
+        aria-label="Cambiar luz bajo el coche (U)"
+        title="Luz bajo el coche: cambiar color / apagar (U)"
+        className={`${base} bg-white/90`}
+        style={ugColor ? { boxShadow: `0 0 0 3px ${ugColor}, 0 0 16px ${ugColor}` } : undefined}
+      >
+        🌈
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
           cycleTimeOfDay();
           e.currentTarget.blur();
         }}
@@ -50,6 +66,19 @@ export default function VehicleToggles() {
         className={`${base} ${timeOfDay === 2 ? "bg-ink text-white ring-1 ring-white/30" : "bg-white/90"}`}
       >
         {TIME_LABEL[timeOfDay].icon}
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          toggleRain();
+          e.currentTarget.blur();
+        }}
+        aria-pressed={raining}
+        aria-label={raining ? "Quitar lluvia (T)" : "Hacer llover (T)"}
+        title={raining ? "Quitar lluvia (T)" : "Hacer llover (T)"}
+        className={`${base} ${raining ? "bg-sky text-white" : "bg-white/90"}`}
+      >
+        {raining ? "⛈️" : "☔"}
       </button>
     </>
   );

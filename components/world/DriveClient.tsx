@@ -6,6 +6,8 @@ import HUD from "@/components/ui/HUD";
 import LoadingScreen from "@/components/ui/LoadingScreen";
 import Panel, { stepPanel } from "@/components/ui/Panel";
 import TouchControls from "@/components/ui/TouchControls";
+import DemoViewer from "@/components/ui/DemoViewer";
+import MobileGate from "@/components/ui/MobileGate";
 import Tutorial, { TUTORIAL_ID, closeTutorial, useFirstTimeTutorial } from "@/components/ui/Tutorial";
 import { useKeyboard } from "@/hooks/useKeyboard";
 import { useGame, type Quality } from "@/store/useGame";
@@ -17,7 +19,12 @@ import * as terrain from "@/lib/terrain";
 import { ensureCanvasFont } from "@/lib/canvasTexture";
 import { recenterCamera } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
-import { cycleTimeOfDay, toggleEngine, toggleLights } from "@/lib/vehicle";
+import { cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleLights, toggleRain } from "@/lib/vehicle";
+import { useProgress } from "@/store/useProgress";
+import { TOKENS } from "@/lib/tokens";
+import { skidDebug } from "@/lib/fxState";
+import { interactableById } from "@/lib/zones";
+import { CompletionModal } from "@/components/ui/Progress";
 
 // El mundo 3D solo existe en el navegador (WebGL + WASM): sin SSR.
 const Experience = dynamic(() => import("./Experience"), { ssr: false });
@@ -35,23 +42,26 @@ export default function DriveClient() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    useGame.setState({ quality: detectQuality(), phase: "loading", openPanel: null, teleportTo: null, engineOn: true, engineReadyAt: 0, lightsOn: useGame.getState().timeOfDay === 2 });
+    useGame.setState({ quality: detectQuality(), phase: "loading", openPanel: null, teleportTo: null, engineOn: true, engineReadyAt: 0, lightsOn: useGame.getState().timeOfDay === 2, underglow: useGame.getState().timeOfDay === 2 ? 1 : 0, demo: null, demoReturnPanel: null, raining: false });
     // La fuente de los carteles debe estar cargada antes de dibujar las texturas.
     void ensureCanvasFont().then(() => setReady(true));
     // Herramientas de prueba: /drive?debug expone el estado en window.__cv.
     if (new URLSearchParams(window.location.search).has("debug")) {
-      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain };
+      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug };
     }
   }, []);
 
   const onKey = useCallback((code: string) => {
     const game = useGame.getState();
+    if (game.demo) return; // con una demo abierta, el teclado es de la demo
     if (code === "KeyH") setHelpVisible((v) => !v);
     if (code === "KeyC") recenterCamera();
     if (code === "KeyM") gameAudio.setMuted(!gameAudio.muted);
     if (code === "KeyI" && game.phase === "playing") toggleEngine();
     if (code === "KeyL" && game.phase === "playing") toggleLights();
     if (code === "KeyN" && game.phase === "playing") cycleTimeOfDay();
+    if (code === "KeyU" && game.phase === "playing") cycleUnderglow();
+    if (code === "KeyT" && game.phase === "playing") toggleRain();
     if (game.openPanel === TUTORIAL_ID) {
       if (code === "KeyE" || code === "Escape" || code === "Enter") closeTutorial();
       return;
@@ -69,6 +79,26 @@ export default function DriveClient() {
   }, []);
   useKeyboard(onKey);
   useFirstTimeTutorial();
+
+  // Progreso: cargar lo guardado y marcar cada zona al abrir uno de sus paneles.
+  useEffect(() => {
+    useProgress.getState().hydrate();
+    return useGame.subscribe((s, prev) => {
+      if (s.openPanel && s.openPanel !== prev.openPanel) {
+        const item = interactableById(s.openPanel);
+        if (item) useProgress.getState().visitZone(item.zone);
+      }
+      // Al completar la misión, la pantalla final aparece cuando se cierra el panel actual.
+      if (s.openPanel === null && useProgress.getState().showCompletion) {
+        useProgress.getState().setShowCompletion(false);
+        useGame.getState().setOpenPanel("completion");
+      }
+    });
+  }, []);
+
+  // Pausar el sonido del juego mientras se ve una demo.
+  const demoOpen = useGame((s) => s.demo !== null);
+  useEffect(() => gameAudio.setPaused(demoOpen), [demoOpen]);
 
   // El navegador exige un gesto del usuario para reproducir audio.
   useEffect(() => {
@@ -88,6 +118,9 @@ export default function DriveClient() {
       <HUD helpVisible={helpVisible} />
       <TouchControls />
       <Panel />
+      <DemoViewer />
+      <CompletionModal />
+      <MobileGate />
       <Tutorial />
       <LoadingScreen />
     </div>
