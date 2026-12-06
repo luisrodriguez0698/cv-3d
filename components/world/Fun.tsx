@@ -8,7 +8,9 @@ import {
   AmbientLight,
   BufferAttribute,
   BufferGeometry,
+  Color,
   Group,
+  Mesh,
   InstancedMesh,
   LineSegments,
   MeshBasicMaterial,
@@ -25,10 +27,12 @@ import { envState } from "@/lib/environment";
 import { heightAt } from "@/lib/terrain";
 import { TOKENS } from "@/lib/tokens";
 import { isOnRoad, zoneById } from "@/lib/world";
+import { computeRoute, densify, routeState } from "@/lib/route";
 import { gameAudio } from "@/lib/audio";
 import { useGame, type Quality } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
 import { MISSION, useProgress } from "@/store/useProgress";
+import { useStunt } from "@/store/useStunt";
 import { emitParticles } from "./fx/Particles";
 import { skidDebug } from "@/lib/fxState";
 import { FONT } from "./Props";
@@ -69,19 +73,142 @@ function MissionArrow() {
     const zone = zoneById(target.zone);
     const p = carState.position;
     const t = state.clock.elapsedTime;
-    g.position.set(p.x, p.y + 1.75 + Math.sin(t * 3) * 0.08, p.z);
+    // Por encima de la carga del techo.
+    g.position.set(p.x, p.y + 2.75 + Math.sin(t * 3) * 0.08, p.z);
     g.rotation.y = Math.atan2(zone.position[0] - p.x, zone.position[1] - p.z);
     mat.color.set(zone.color);
     if (arrow.current) arrow.current.position.z = 0.4 + Math.sin(t * 5) * 0.15;
   });
 
   return (
-    <group ref={group}>
+    <group ref={group} scale={0.8}>
       <group ref={arrow}>
         <mesh geometry={geo} material={mat} renderOrder={3} />
       </group>
     </group>
   );
+}
+
+// ── Ruta GPS sobre el suelo (tipo GTA) ──────────────────────────
+
+const ROUTE_MAX_PTS = 220;
+const ROUTE_STEP = 2;
+const ROUTE_WIDTH = 1.3;
+
+const routeVert = /* glsl */ `
+  attribute float aDist;
+  attribute float aSide;
+  varying float vDist;
+  varying float vSide;
+  void main() {
+    vDist = aDist;
+    vSide = aSide;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+const routeFrag = /* glsl */ `
+  uniform float uTime;
+  uniform float uLen;
+  uniform vec3 uColor;
+  varying float vDist;
+  varying float vSide;
+  void main() {
+    float s = abs(vSide);
+    // Chevrones que avanzan hacia el objetivo.
+    float c = fract((vDist + s * 1.1 - uTime * 7.0) / 2.6);
+    float chevron = smoothstep(0.0, 0.08, c) * (1.0 - smoothstep(0.38, 0.46, c));
+    float edge = 1.0 - smoothstep(0.75, 1.0, s);
+    float fade = smoothstep(2.5, 7.0, vDist) * (1.0 - smoothstep(uLen - 8.0, uLen, vDist));
+    float a = (0.22 + 0.6 * chevron) * edge * fade;
+    if (a < 0.01) discard;
+    gl_FragColor = vec4(uColor * (1.0 + chevron * 0.8), a);
+  }
+`;
+
+/** Línea de ruta animada hacia el siguiente objetivo, pegada al relieve. */
+function GpsRoute() {
+  const mesh = useRef<Mesh>(null);
+  const acc = useRef(1);
+  const { geo, mat } = useMemo(() => {
+    const g = new BufferGeometry();
+    g.setAttribute("position", new BufferAttribute(new Float32Array(ROUTE_MAX_PTS * 2 * 3), 3));
+    g.setAttribute("aDist", new BufferAttribute(new Float32Array(ROUTE_MAX_PTS * 2), 1));
+    const side = new Float32Array(ROUTE_MAX_PTS * 2);
+    for (let i = 0; i < ROUTE_MAX_PTS; i++) {
+      side[i * 2] = -1;
+      side[i * 2 + 1] = 1;
+    }
+    g.setAttribute("aSide", new BufferAttribute(side, 1));
+    const idx: number[] = [];
+    for (let i = 0; i < ROUTE_MAX_PTS - 1; i++) {
+      const a = i * 2;
+      idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    }
+    g.setIndex(idx);
+    g.setDrawRange(0, 0);
+    const m = new ShaderMaterial({
+      vertexShader: routeVert,
+      fragmentShader: routeFrag,
+      uniforms: { uTime: { value: 0 }, uLen: { value: 1 }, uColor: { value: new Color("#3fa9ff") } },
+      transparent: true,
+      depthWrite: false,
+      side: DoubleSide,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+    });
+    return { geo: g, mat: m };
+  }, []);
+
+  useFrame((state, rawDt) => {
+    const m = mesh.current;
+    if (!m) return;
+    mat.uniforms.uTime!.value = state.clock.elapsedTime;
+    const target = missionTarget();
+    const game = useGame.getState();
+    const p = carState.position;
+    const zone = target ? zoneById(target.zone) : null;
+    const near = zone ? Math.hypot(zone.position[0] - p.x, zone.position[1] - p.z) < 30 : true;
+    const active = !!zone && !near && game.currentZone !== target?.zone && !carState.destroyed && game.phase === "playing";
+    m.visible = active;
+    routeState.active = active;
+    if (!active || !zone) return;
+    // Recalcular unas 4 veces por segundo.
+    acc.current += rawDt;
+    if (acc.current < 0.25) return;
+    acc.current = 0;
+    const pts = densify(computeRoute(p.x, p.z, zone), ROUTE_STEP, (ROUTE_MAX_PTS - 1) * ROUTE_STEP);
+    routeState.points = pts;
+    const pos = geo.getAttribute("position") as BufferAttribute;
+    const dist = geo.getAttribute("aDist") as BufferAttribute;
+    let d = 0;
+    const n = Math.min(pts.length, ROUTE_MAX_PTS);
+    for (let i = 0; i < n; i++) {
+      const [x, z] = pts[i]!;
+      const prev = pts[Math.max(0, i - 1)]!;
+      const next = pts[Math.min(n - 1, i + 1)]!;
+      if (i > 0) d += Math.hypot(x - prev[0], z - prev[1]);
+      let tx = next[0] - prev[0];
+      let tz = next[1] - prev[1];
+      const tl = Math.hypot(tx, tz) || 1;
+      tx /= tl;
+      tz /= tl;
+      const nx = -tz * (ROUTE_WIDTH / 2);
+      const nz = tx * (ROUTE_WIDTH / 2);
+      const lx = x + nx, lz = z + nz, rx = x - nx, rz = z - nz;
+      pos.setXYZ(i * 2, lx, heightAt(lx, lz) + 0.14, lz);
+      pos.setXYZ(i * 2 + 1, rx, heightAt(rx, rz) + 0.14, rz);
+      dist.setX(i * 2, d);
+      dist.setX(i * 2 + 1, d);
+    }
+    pos.needsUpdate = true;
+    dist.needsUpdate = true;
+    geo.setDrawRange(0, Math.max(0, n - 1) * 6);
+    geo.computeBoundingSphere();
+    mat.uniforms.uLen!.value = d;
+  });
+
+  return <mesh ref={mesh} geometry={geo} material={mat} frustumCulled={false} renderOrder={2} />;
 }
 
 // ── Coleccionables </> ──────────────────────────────────────────
@@ -176,7 +303,7 @@ function SkidMarks() {
         last.current[w] = null;
         continue;
       }
-      const ground = new Vector3(wheel.x, wheel.y - 0.53, wheel.z);
+      const ground = new Vector3(wheel.x, wheel.y - 0.46, wheel.z);
       const prev = last.current[w];
       if (!prev) {
         last.current[w] = ground;
@@ -340,6 +467,8 @@ function Rain() {
 function AchievementWatcher() {
   const drift = useRef(0);
   const air = useRef(0);
+  const flight = useRef(0);
+  const fallSpeed = useRef(0);
   const wasDestroyed = useRef(false);
   const poll = useRef(0);
 
@@ -355,8 +484,27 @@ function AchievementWatcher() {
 
     const p = carState.position;
     const above = p.y - heightAt(p.x, p.z);
-    air.current = !carState.grounded && above > 1.3 && !carState.destroyed ? air.current + dt : 0;
+    air.current = !carState.grounded && above > 1.0 && !carState.destroyed ? air.current + dt : 0;
     if (air.current > 1) pr.unlock("air");
+
+    // Saltos: al aterrizar, golpe de suspensión, polvo, temblor y aviso con el tiempo en el aire.
+    // (Se mide con el reloj real, no sumando frames: funciona igual a pocos FPS.)
+    if (!carState.grounded && !carState.destroyed && above > 0.9) {
+      if (!flight.current) flight.current = performance.now();
+      fallSpeed.current = Math.max(fallSpeed.current, -carState.velocity.y);
+    } else if (carState.grounded) {
+      const t = flight.current ? (performance.now() - flight.current) / 1000 : 0;
+      if (t > 0.35) {
+        gameAudio.landing(Math.min(1, fallSpeed.current / 12));
+        carState.shake = Math.max(carState.shake, Math.min(0.9, fallSpeed.current / 14));
+        for (const w of carState.rearWheels) {
+          emitParticles({ kind: "smoke", position: { x: w.x, y: w.y - 0.35, z: w.z }, count: 7, spread: 0.6, velocity: { x: 0, y: 1.4, z: 0 }, speedJitter: 2.2, size: [0.35, 0.6], life: [0.6, 1.1], grow: 2.6, color: "#c4ad84" });
+        }
+      }
+      if (t > 0.7) useStunt.getState().jump(t);
+      flight.current = 0;
+      fallSpeed.current = 0;
+    }
 
     if (carState.destroyed) wasDestroyed.current = true;
     else if (wasDestroyed.current) {
@@ -384,6 +532,7 @@ export default function Fun() {
   return (
     <>
       <MissionArrow />
+      <GpsRoute />
       <Tokens />
       <SkidMarks />
       <WheelFx />

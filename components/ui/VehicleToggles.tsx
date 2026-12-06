@@ -1,13 +1,14 @@
 "use client";
 
 import { useGame } from "@/store/useGame";
-import { UNDERGLOW_COLORS, cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleLights, toggleRain } from "@/lib/vehicle";
+import { UNDERGLOW_COLORS, cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleHazards, toggleLights, toggleRain } from "@/lib/vehicle";
 import { TIME_LABEL } from "@/lib/environment";
 
 /** Botones de motor y luces (también teclas I y L). */
 export default function VehicleToggles() {
   const engineOn = useGame((s) => s.engineOn);
   const lightsOn = useGame((s) => s.lightsOn);
+  const hazards = useGame((s) => s.hazards);
   const timeOfDay = useGame((s) => s.timeOfDay);
   const underglow = useGame((s) => s.underglow);
   const raining = useGame((s) => s.raining);
@@ -41,6 +42,19 @@ export default function VehicleToggles() {
         className={`${base} ${lightsOn ? "bg-sun text-white" : "bg-white/90"}`}
       >
         💡
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          toggleHazards();
+          e.currentTarget.blur();
+        }}
+        aria-pressed={hazards}
+        aria-label={hazards ? "Apagar intermitentes (Q)" : "Encender intermitentes (Q)"}
+        title={hazards ? "Apagar intermitentes (Q)" : "Intermitentes de emergencia (Q)"}
+        className={`${base} ${hazards ? "bg-[#ff9a1f] text-white motion-safe:animate-pulse" : "bg-white/90"}`}
+      >
+        ⚠️
       </button>
       <button
         type="button"

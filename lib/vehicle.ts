@@ -23,6 +23,12 @@ export function toggleLights() {
   gameAudio.click();
 }
 
+export function toggleHazards() {
+  const g = useGame.getState();
+  g.setHazards(!g.hazards);
+  gameAudio.click();
+}
+
 /** Colores del underglow (índice 0 = apagado). */
 export const UNDERGLOW_COLORS: (string | null)[] = [null, "#00e5ff", "#ff2bd6", "#39ff6a", "#ffb020", "#7c5cff"];
 

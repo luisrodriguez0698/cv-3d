@@ -37,6 +37,9 @@ interface GameState {
   /** performance.now() a partir del cual el motor empuja (tras el arranque). */
   engineReadyAt: number;
   lightsOn: boolean;
+  /** Luces intermitentes de emergencia (las cuatro direccionales a la vez). */
+  hazards: boolean;
+  setHazards: (on: boolean) => void;
   /** Índice de color del underglow (0 = apagado). */
   underglow: number;
   timeOfDay: TimeOfDay;
@@ -81,6 +84,8 @@ export const useGame = create<GameState>()((set) => ({
   engineOn: true,
   engineReadyAt: 0,
   lightsOn: false,
+  hazards: false,
+  setHazards: (hazards) => set({ hazards }),
   underglow: 0,
   timeOfDay: 1,
   raining: false,

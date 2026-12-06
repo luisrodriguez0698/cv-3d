@@ -32,7 +32,7 @@ export const carState = {
   /** Intensidad del temblor de cámara (decae sola). */
   shake: 0,
   /** Colocación directa (pruebas con ?debug). */
-  debugPlace: null as null | { position: [number, number, number]; yaw: number },
+  debugPlace: null as null | { position: [number, number, number]; yaw: number; roll?: number },
 };
 
 export const MAX_HEALTH = 100;

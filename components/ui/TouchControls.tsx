@@ -149,27 +149,29 @@ export default function TouchControls() {
       style={
         {
           // Tamaños relativos a la altura (en horizontal la altura es lo que escasea).
-          "--btn-xl": "clamp(64px, 23vh, 118px)",
-          "--pedal-w": "clamp(56px, 15vh, 84px)",
-          "--pedal-gas-h": "clamp(110px, 38vh, 200px)",
-          "--pedal-brake-h": "clamp(80px, 25vh, 132px)",
+          "--btn-xl": "clamp(54px, 19vh, 100px)",
+          "--pedal-w": "clamp(48px, 13vh, 72px)",
+          "--pedal-gas-h": "clamp(92px, 31vh, 168px)",
+          "--pedal-brake-h": "clamp(68px, 21vh, 112px)",
+          "--btn-round": "clamp(34px, 10vh, 50px)",
+          "--btn-drift": "clamp(50px, 16vh, 82px)",
         } as React.CSSProperties
       }
     >
       {/* Izquierda: dirección */}
-      <div className="absolute bottom-[max(14px,env(safe-area-inset-bottom))] left-[max(16px,env(safe-area-inset-left))] flex items-end gap-[3vh]">
+      <div className="absolute bottom-[max(12px,env(safe-area-inset-bottom))] left-[max(14px,env(safe-area-inset-left))] flex items-end gap-[2.5vh]">
         <Arrow dir="left" />
         <Arrow dir="right" />
       </div>
 
       {/* Derecha: acciones + pedales */}
-      <div className="absolute right-[max(16px,env(safe-area-inset-right))] bottom-[max(14px,env(safe-area-inset-bottom))] flex items-end gap-[2.5vh]">
+      <div className="absolute right-[max(14px,env(safe-area-inset-right))] bottom-[max(12px,env(safe-area-inset-bottom))] flex items-end gap-[2vh]">
         <div className="flex flex-col items-center gap-[2.5vh]">
           <div className="flex gap-[2vh]">
             <Round
               aria="Enderezar el coche"
               label={<span className="text-[clamp(12px,3.2vh,18px)]">R</span>}
-              size="clamp(38px, 12vh, 58px)"
+              size="var(--btn-round)"
               className="bg-ink/55"
               onChange={(d) => {
                 if (d) input.resetRequested = true;
@@ -178,7 +180,7 @@ export default function TouchControls() {
             <Round
               aria="Claxon"
               label={<span className="text-[clamp(14px,3.6vh,20px)]">📯</span>}
-              size="clamp(38px, 12vh, 58px)"
+              size="var(--btn-round)"
               className="bg-sun/60"
               onChange={(d) => {
                 touch.horn = d;
@@ -187,8 +189,8 @@ export default function TouchControls() {
           </div>
           <Round
             aria="Derrape (freno de mano)"
-            label={<span className="text-[clamp(10px,2.5vh,13px)] tracking-wide uppercase">Derrape</span>}
-            size="clamp(58px, 19vh, 96px)"
+            label={<span className="text-[clamp(9px,2.2vh,12px)] tracking-wide uppercase">Derrape</span>}
+            size="var(--btn-drift)"
             className="bg-grape/55"
             onChange={(d) => {
               touch.handbrake = d;

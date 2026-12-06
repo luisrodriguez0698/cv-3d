@@ -1,10 +1,11 @@
 /**
  * Sonido del juego sintetizado con Web Audio (sin archivos).
  *
- * Motor estilo V8 deportivo:
- *  - tono principal con onda personalizada rica en armónicos + saturación suave,
- *  - escape: ruido filtrado que "borbotea" al ritmo de las explosiones del motor,
- *  - silbido de turbo al acelerar y petardeos al soltar el acelerador a altas RPM,
+ * Motor de 4x4 clásica (tipo jeep, 6 cilindros en línea de carrera larga):
+ *  - tono grave y ronco + sub-armónico del cigüeñal (el "gruñido"),
+ *  - escape que "chuggea": ruido grave cortado al ritmo de cada explosión,
+ *  - ralentí irregular (se nota cada golpe del motor) y RPM bajas, sin turbo,
+ *  - silbido de la caja de transferencia y rumor de llantas de tacos según la velocidad,
  *  - arranque (burro de arranque + acelerón) y apagado (las RPM caen).
  * Además: derrape, claxon, golpes, explosiones y "ding" de skills.
  * El navegador solo permite audio tras una interacción: se arranca en la primera tecla o toque.
@@ -15,12 +16,17 @@ const MASTER = 0.9;
 
 interface EngineNodes {
   main: OscillatorNode;
+  sub: OscillatorNode;
+  subGain: GainNode;
   mainFilter: BiquadFilterNode;
   exhaustFilter: BiquadFilterNode;
   exhaustGain: GainNode;
   pulse: OscillatorNode;
-  turbo: OscillatorNode;
-  turboGain: GainNode;
+  lopeDepth: GainNode;
+  whine: OscillatorNode;
+  whineGain: GainNode;
+  rumbleFilter: BiquadFilterNode;
+  rumbleGain: GainNode;
   bus: GainNode;
 }
 
@@ -116,7 +122,8 @@ class GameAudio {
     const hornFilter = ctx.createBiquadFilter();
     hornFilter.type = "lowpass";
     hornFilter.frequency.value = 2400;
-    for (const f of [392, 494]) {
+    // Bocina de 4x4 clásica: dos tonos más graves.
+    for (const f of [330, 415]) {
       const o = ctx.createOscillator();
       o.type = "square";
       o.frequency.value = f;
@@ -152,54 +159,83 @@ class GameAudio {
     bus.gain.value = 0;
     bus.connect(out);
 
-    // Tono principal: muchos armónicos con caída lenta → timbre "ronco" que se oye en cualquier altavoz.
-    const harmonics = [0, 1, 0.9, 0.75, 0.62, 0.55, 0.42, 0.38, 0.3, 0.26, 0.2, 0.17, 0.14, 0.12, 0.1, 0.08];
+    // Tono principal: armónicos bajos fuertes y agudos que caen rápido → ronco y grave, nada "deportivo".
+    const harmonics = [0, 1, 0.85, 0.6, 0.5, 0.32, 0.26, 0.16, 0.12, 0.08, 0.06, 0.04];
     const wave = ctx.createPeriodicWave(new Float32Array(harmonics.length), Float32Array.from(harmonics));
     const main = ctx.createOscillator();
     main.setPeriodicWave(wave);
     const shaper = ctx.createWaveShaper();
-    shaper.curve = softClip(2.2);
+    shaper.curve = softClip(3);
     const mainFilter = ctx.createBiquadFilter();
     mainFilter.type = "lowpass";
-    mainFilter.Q.value = 1.2;
+    mainFilter.Q.value = 2.2;
     const mainGain = ctx.createGain();
-    mainGain.gain.value = 0.5;
+    mainGain.gain.value = 0.42;
+    // Ralentí irregular: un LFO lento hace "latir" el volumen (más notorio a bajas RPM).
+    const lope = ctx.createOscillator();
+    lope.type = "triangle";
+    lope.frequency.value = 2.3;
+    const lopeDepth = ctx.createGain();
+    lopeDepth.gain.value = 0.15;
+    lope.connect(lopeDepth).connect(mainGain.gain);
     main.connect(shaper).connect(mainFilter).connect(mainGain).connect(bus);
 
-    // Escape: ruido filtrado cuyo volumen late con las explosiones del motor (0..1).
+    // Sub-armónico (media frecuencia): el "gruñido" de un motor grande de carrera larga.
+    const sub = ctx.createOscillator();
+    sub.type = "triangle";
+    const subGain = ctx.createGain();
+    subGain.gain.value = 0.3;
+    sub.connect(subGain).connect(bus);
+
+    // Escape: ruido grave cortado casi por completo entre explosiones → "chug-chug".
     const exhaust = ctx.createBufferSource();
     exhaust.buffer = this.noise;
     exhaust.loop = true;
     const exhaustFilter = ctx.createBiquadFilter();
     exhaustFilter.type = "bandpass";
-    exhaustFilter.Q.value = 1.4;
+    exhaustFilter.Q.value = 1.8;
     const pulseAmp = ctx.createGain();
     pulseAmp.gain.value = 0;
     const pulse = ctx.createOscillator();
     pulse.type = "square";
     const pulseDepth = ctx.createGain();
-    pulseDepth.gain.value = 0.5;
+    pulseDepth.gain.value = 0.48;
     const pulseOffset = ctx.createConstantSource();
-    pulseOffset.offset.value = 0.5;
+    pulseOffset.offset.value = 0.52;
     pulse.connect(pulseDepth).connect(pulseAmp.gain);
     pulseOffset.connect(pulseAmp.gain);
     const exhaustGain = ctx.createGain();
     exhaustGain.gain.value = 0;
     exhaust.connect(exhaustFilter).connect(pulseAmp).connect(exhaustGain).connect(bus);
 
-    // Turbo: silbido agudo que sube con carga y RPM.
-    const turbo = ctx.createOscillator();
-    turbo.type = "sine";
-    const turboGain = ctx.createGain();
-    turboGain.gain.value = 0;
-    turbo.connect(turboGain).connect(bus);
+    // Caja de transferencia 4x4: silbido suave que sube con la velocidad (no con las RPM).
+    const whine = ctx.createOscillator();
+    whine.type = "sine";
+    const whineGain = ctx.createGain();
+    whineGain.gain.value = 0;
+    whine.connect(whineGain).connect(out);
+
+    // Rumor de llantas de tacos sobre el terreno.
+    const rumble = ctx.createBufferSource();
+    rumble.buffer = this.noise;
+    rumble.loop = true;
+    const rumbleFilter = ctx.createBiquadFilter();
+    rumbleFilter.type = "lowpass";
+    rumbleFilter.frequency.value = 220;
+    rumbleFilter.Q.value = 0.8;
+    const rumbleGain = ctx.createGain();
+    rumbleGain.gain.value = 0;
+    rumble.connect(rumbleFilter).connect(rumbleGain).connect(out);
 
     main.start();
+    sub.start();
+    lope.start();
     exhaust.start();
     pulse.start();
     pulseOffset.start();
-    turbo.start();
-    this.engine = { main, mainFilter, exhaustFilter, exhaustGain, pulse, turbo, turboGain, bus };
+    whine.start();
+    rumble.start();
+    this.engine = { main, sub, subGain, mainFilter, exhaustFilter, exhaustGain, pulse, lopeDepth, whine, whineGain, rumbleFilter, rumbleGain, bus };
   }
 
   stop() {
@@ -312,7 +348,7 @@ class GameAudio {
   }
 
   /** Actualización continua (una vez por frame). */
-  update(s: { speed: number; throttle: number; drifting: boolean; grounded: boolean; destroyed: boolean; horn: boolean; paused: boolean; engineOn: boolean; rain?: number }) {
+  update(s: { speed: number; throttle: number; drifting: boolean; grounded: boolean; destroyed: boolean; horn: boolean; paused: boolean; engineOn: boolean; rain?: number; offRoad?: boolean }) {
     const ctx = this.ctx;
     const e = this.engine;
     if (!ctx || !e || !this.screech || !this.horn) return;
@@ -321,8 +357,8 @@ class GameAudio {
     const running = s.engineOn && !s.destroyed && t >= this.startUntil;
     const load = running ? Math.max(0, s.throttle) : 0;
 
-    // RPM objetivo con cambios de marcha simulados.
-    const gears = [0, 7, 14, 21, 32];
+    // RPM objetivo con cambios de marcha simulados (relaciones cortas de 4x4).
+    const gears = [0, 5, 10, 16, 23, 32];
     let g = 0;
     while (g < gears.length - 2 && v > gears[g + 1]!) g++;
     const inGear = Math.min(1, (v - gears[g]!) / (gears[g + 1]! - gears[g]!));
@@ -333,18 +369,27 @@ class GameAudio {
     // Suben rápido y bajan despacio (inercia del motor): al apagarlo "se muere".
     this.rpm += (target - this.rpm) * (target > this.rpm ? 0.25 : 0.06);
 
-    if (running && this.prevThrottle > 0.6 && load < 0.1 && this.rpm > 0.55) this.backfire(2 + Math.floor(Math.random() * 4));
+    // Algún petardeo suelto al soltar el acelerador revolucionado (motor viejo).
+    if (running && this.prevThrottle > 0.6 && load < 0.1 && this.rpm > 0.6 && Math.random() < 0.45) this.backfire(1 + Math.floor(Math.random() * 2));
     this.prevThrottle = load;
 
     const rpm = this.rpm;
-    const fire = 36 + rpm * 135;
-    e.main.frequency.setTargetAtTime(Math.max(20, fire), t, 0.04);
-    e.mainFilter.frequency.setTargetAtTime(500 + rpm * 2600 + load * 900, t, 0.05);
+    // Frecuencia de explosiones: grave (≈28 Hz al ralentí, ≈120 Hz a tope).
+    const fire = 28 + rpm * 92;
+    e.main.frequency.setTargetAtTime(Math.max(18, fire), t, 0.04);
+    e.sub.frequency.setTargetAtTime(Math.max(9, fire / 2), t, 0.04);
+    e.subGain.gain.setTargetAtTime(0.22 + load * 0.18, t, 0.08);
+    e.mainFilter.frequency.setTargetAtTime(320 + rpm * 1500 + load * 700, t, 0.05);
     e.pulse.frequency.setTargetAtTime(Math.max(4, fire / 2), t, 0.04);
-    e.exhaustFilter.frequency.setTargetAtTime(160 + rpm * 700, t, 0.05);
-    e.exhaustGain.gain.setTargetAtTime(0.35 + load * 0.45, t, 0.06);
-    e.turbo.frequency.setTargetAtTime(1800 + rpm * 2600, t, 0.08);
-    e.turboGain.gain.setTargetAtTime(running ? load * rpm * 0.035 : 0, t, 0.15);
+    e.lopeDepth.gain.setTargetAtTime(running ? 0.16 * Math.max(0, 1 - rpm * 2.2) : 0, t, 0.2);
+    e.exhaustFilter.frequency.setTargetAtTime(110 + rpm * 420 + load * 120, t, 0.05);
+    e.exhaustGain.gain.setTargetAtTime(0.5 + load * 0.6, t, 0.06);
+    // Transferencia y llantas: dependen de la velocidad real del coche.
+    const rolling = s.grounded && !s.paused ? Math.min(1, v / 18) : 0;
+    e.whine.frequency.setTargetAtTime(180 + v * 22, t, 0.1);
+    e.whineGain.gain.setTargetAtTime(rolling * 0.018, t, 0.15);
+    e.rumbleFilter.frequency.setTargetAtTime(140 + v * 9, t, 0.1);
+    e.rumbleGain.gain.setTargetAtTime(rolling * (s.offRoad ? 0.32 : 0.12), t, 0.12);
 
     const busVol = rpm < 0.03 ? 0 : s.paused ? 0.1 : 0.22 + load * 0.12 + rpm * 0.08;
     e.bus.gain.setTargetAtTime(busVol, t, rpm < 0.05 ? 0.25 : 0.08);
@@ -353,6 +398,55 @@ class GameAudio {
     this.screech.gain.setTargetAtTime(scr, t, 0.06);
     this.horn.gain.setTargetAtTime(s.horn && !s.destroyed ? 0.2 : 0, t, 0.02);
     this.rainGain?.gain.setTargetAtTime((s.rain ?? 0) * 0.16, t, 0.3);
+  }
+
+  /** "Tic-tac" del relevador de las direccionales. */
+  blinker(on: boolean) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const now = ctx.currentTime;
+    const o = ctx.createOscillator();
+    o.type = "square";
+    o.frequency.value = on ? 1900 : 1500;
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.value = 2200;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.06, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
+    o.connect(bp).connect(g).connect(this.master);
+    o.start(now);
+    o.stop(now + 0.03);
+  }
+
+  /** Aterrizaje tras un salto: golpe seco de suspensión + crujido metálico (0..1). */
+  landing(strength: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const now = ctx.currentTime;
+    const k = Math.min(1, Math.max(0.15, strength));
+    const thump = ctx.createOscillator();
+    thump.type = "sine";
+    thump.frequency.setValueAtTime(95, now);
+    thump.frequency.exponentialRampToValueAtTime(38, now + 0.22);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.9 * k, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    thump.connect(g).connect(this.master);
+    thump.start(now);
+    thump.stop(now + 0.32);
+    // Muelles: "boing" corto y grave.
+    const spring = ctx.createOscillator();
+    spring.type = "triangle";
+    spring.frequency.setValueAtTime(260, now + 0.02);
+    spring.frequency.exponentialRampToValueAtTime(140, now + 0.25);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.0001, now);
+    sg.gain.exponentialRampToValueAtTime(0.12 * k, now + 0.03);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    spring.connect(sg).connect(this.master);
+    spring.start(now);
+    spring.stop(now + 0.3);
   }
 
   /** Golpe: ruido + "thump" escalados por la fuerza (0..1). */

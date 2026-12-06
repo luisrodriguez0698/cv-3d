@@ -19,7 +19,7 @@ import * as terrain from "@/lib/terrain";
 import { ensureCanvasFont } from "@/lib/canvasTexture";
 import { recenterCamera } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
-import { cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleLights, toggleRain } from "@/lib/vehicle";
+import { cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleHazards, toggleLights, toggleRain } from "@/lib/vehicle";
 import { useProgress } from "@/store/useProgress";
 import { TOKENS } from "@/lib/tokens";
 import { skidDebug } from "@/lib/fxState";
@@ -42,7 +42,7 @@ export default function DriveClient() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    useGame.setState({ quality: detectQuality(), phase: "loading", openPanel: null, teleportTo: null, engineOn: true, engineReadyAt: 0, lightsOn: useGame.getState().timeOfDay === 2, underglow: useGame.getState().timeOfDay === 2 ? 1 : 0, demo: null, demoReturnPanel: null, raining: false });
+    useGame.setState({ quality: detectQuality(), phase: "loading", openPanel: null, teleportTo: null, engineOn: true, engineReadyAt: 0, lightsOn: useGame.getState().timeOfDay === 2, hazards: false, underglow: useGame.getState().timeOfDay === 2 ? 1 : 0, demo: null, demoReturnPanel: null, raining: false });
     // La fuente de los carteles debe estar cargada antes de dibujar las texturas.
     void ensureCanvasFont().then(() => setReady(true));
     // Herramientas de prueba: /drive?debug expone el estado en window.__cv.
@@ -59,6 +59,7 @@ export default function DriveClient() {
     if (code === "KeyM") gameAudio.setMuted(!gameAudio.muted);
     if (code === "KeyI" && game.phase === "playing") toggleEngine();
     if (code === "KeyL" && game.phase === "playing") toggleLights();
+    if (code === "KeyQ" && game.phase === "playing") toggleHazards();
     if (code === "KeyN" && game.phase === "playing") cycleTimeOfDay();
     if (code === "KeyU" && game.phase === "playing") cycleUnderglow();
     if (code === "KeyT" && game.phase === "playing") toggleRain();

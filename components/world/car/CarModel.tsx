@@ -1,27 +1,46 @@
 "use client";
 
-import { forwardRef, useMemo } from "react";
+import { forwardRef, useMemo, useRef } from "react";
+import { useFrame } from "@react-three/fiber";
 import { RoundedBox } from "@react-three/drei";
-import { CylinderGeometry, Group, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, TorusGeometry } from "three";
+import { BoxGeometry, CylinderGeometry, Group, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, Quaternion, TorusGeometry, Vector3 } from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { carState } from "@/lib/carState";
 
-/** Llantas todoterreno: grandes y anchas. */
-export const WHEEL_RADIUS = 0.55;
-export const WHEEL_WIDTH = 0.42;
-export const PAINT_COLOR = "#ff5a4e";
+/** Llantas todoterreno con tacos. */
+export const WHEEL_RADIUS = 0.48;
+export const WHEEL_WIDTH = 0.4;
+/** Ejes (z) de las ruedas: la carrocería tiene un paso de rueda recortado en cada una. */
+export const WHEEL_Z = { front: 1.35, rear: -1.3 };
+/** Mitad del ancho del núcleo de la carrocería (las llantas quedan justo por fuera). */
+const CORE_HALF = 0.74;
+const BODY_HALF = 0.95;
+/** Paso de rueda: altura del techo del hueco y media longitud. */
+const ARCH_TOP = 0.5;
+const ARCH_HALF = WHEEL_RADIUS + 0.12;
+export const PAINT_COLOR = "#e8573f";
 
 /** Materiales del coche: compartidos para que el coche tenga pocas draw calls. */
 export function useCarMaterials(color = PAINT_COLOR) {
   return useMemo(
     () => ({
-      paint: new MeshPhysicalMaterial({ color, roughness: 0.38, metalness: 0.2, clearcoat: 0.8, clearcoatRoughness: 0.15 }),
-      accent: new MeshPhysicalMaterial({ color: "#fff6ea", roughness: 0.45, clearcoat: 0.5 }),
-      glass: new MeshPhysicalMaterial({ color: "#1b2536", roughness: 0.05, metalness: 0.7, clearcoat: 1 }),
-      // Plástico/metal negro mate de los accesorios 4x4.
-      trim: new MeshStandardMaterial({ color: "#1f1d24", roughness: 0.75, metalness: 0.15 }),
-      steel: new MeshStandardMaterial({ color: "#3a3842", roughness: 0.45, metalness: 0.7 }),
-      chrome: new MeshStandardMaterial({ color: "#c9ccd3", roughness: 0.25, metalness: 0.9 }),
-      tire: new MeshStandardMaterial({ color: "#18171c", roughness: 0.95, flatShading: true }),
-      rim: new MeshStandardMaterial({ color: "#2b2a31", roughness: 0.4, metalness: 0.7 }),
+      // Pintura satinada de 4x4 clásica (menos "deportiva" que el barniz brillante).
+      paint: new MeshPhysicalMaterial({ color, roughness: 0.52, metalness: 0.08, clearcoat: 0.35, clearcoatRoughness: 0.4 }),
+      accent: new MeshPhysicalMaterial({ color: "#f4eee2", roughness: 0.5, clearcoat: 0.3 }),
+      glass: new MeshPhysicalMaterial({ color: "#26384c", roughness: 0.08, metalness: 0.55, clearcoat: 1 }),
+      trim: new MeshStandardMaterial({ color: "#26232b", roughness: 0.8, metalness: 0.1 }),
+      steel: new MeshStandardMaterial({ color: "#4a4852", roughness: 0.45, metalness: 0.7 }),
+      chrome: new MeshStandardMaterial({ color: "#d4d7dd", roughness: 0.22, metalness: 0.9 }),
+      tire: new MeshStandardMaterial({ color: "#1c1b20", roughness: 0.95, flatShading: true }),
+      rim: new MeshStandardMaterial({ color: "#efe9dc", roughness: 0.45, metalness: 0.3 }),
+      red: new MeshStandardMaterial({ color: "#d42a2a", roughness: 0.5 }),
+      // Direccionales: un material por lado (+X es la izquierda del conductor) para que parpadeen.
+      blinkL: new MeshStandardMaterial({ color: "#ffb347", emissive: "#ff8a00", emissiveIntensity: 0.25, toneMapped: false }),
+      blinkR: new MeshStandardMaterial({ color: "#ffb347", emissive: "#ff8a00", emissiveIntensity: 0.25, toneMapped: false }),
+      reverse: new MeshStandardMaterial({ color: "#f4f4f4", emissive: "#ffffff", emissiveIntensity: 0, toneMapped: false }),
+      canvas: new MeshStandardMaterial({ color: "#c7a26c", roughness: 0.95 }),
+      olive: new MeshStandardMaterial({ color: "#56703f", roughness: 0.7 }),
+      tarp: new MeshStandardMaterial({ color: "#e88a3a", roughness: 0.9 }),
       headlight: new MeshStandardMaterial({ color: "#fffbe8", emissive: "#fff2c4", emissiveIntensity: 4, toneMapped: false }),
       taillight: new MeshStandardMaterial({ color: "#ff2d3d", emissive: "#ff1a2e", emissiveIntensity: 1.5, toneMapped: false }),
     }),
@@ -70,187 +89,404 @@ interface CarBodyProps {
 }
 
 // Geometrías compartidas de accesorios.
-const lampGeo = new CylinderGeometry(0.17, 0.17, 0.08, 16).rotateX(Math.PI / 2);
-const auxLampGeo = new CylinderGeometry(0.11, 0.11, 0.1, 12).rotateX(Math.PI / 2);
-const spareTireGeo = new CylinderGeometry(0.46, 0.46, 0.3, 14).rotateX(Math.PI / 2);
-const spareRimGeo = new CylinderGeometry(0.26, 0.26, 0.32, 8).rotateX(Math.PI / 2);
-const tubeGeo = (len: number) => new CylinderGeometry(0.035, 0.035, len, 6);
+const lampGeo = new CylinderGeometry(0.16, 0.16, 0.06, 18).rotateX(Math.PI / 2);
+const bezelGeo = new TorusGeometry(0.17, 0.035, 6, 18);
+const auxLampGeo = new CylinderGeometry(0.1, 0.1, 0.1, 12).rotateX(Math.PI / 2);
+const spareTireGeo = new CylinderGeometry(0.42, 0.42, 0.28, 16).rotateX(Math.PI / 2);
+const spareRimGeo = new CylinderGeometry(0.23, 0.23, 0.3, 10).rotateX(Math.PI / 2);
+const hookGeo = new TorusGeometry(0.07, 0.025, 6, 10);
+const tubeGeo = (len: number, r = 0.035) => new CylinderGeometry(r, r, len, 6);
+
+// Ventanas laterales: [z del centro, largo]
+const SIDE_WINDOWS: [number, number][] = [
+  [0.33, 0.6], // ventana de puerta
+  [-1.0, 1.6], // ventana trasera larga (hasta el final de la cabina)
+];
+
+/** Cabina: del parabrisas (z 0.7) hasta la parte trasera de la carrocería (z -1.98). */
+const CABIN_LEN = 2.68;
+export const CABIN_Z = 0.7 - CABIN_LEN / 2;
 
 /**
- * Todoterreno low-poly estilizado (genérico, sin marca). El frente apunta a +Z.
- * Carrocería alta sobre llantas grandes, salpicaderas, defensa con faros auxiliares,
- * barra de luces en el techo, llanta de refacción, snorkel y estribos.
+ * Todoterreno clásico low-poly (genérico, sin marca). El frente apunta a +Z y el origen
+ * está en la base de la carrocería; las llantas quedan metidas en las salpicaderas.
+ * Carrocería cuadrada, techo blanco, faros redondos, cabrestante, portaequipajes con carga,
+ * snorkel, antena con banderín y llanta de refacción en la puerta trasera.
  */
 export function CarBody({ m, parts, dents }: CarBodyProps) {
   const part = (name: PartName) => (el: Object3D | null) => void (parts[name] = el);
   const dent = (el: Mesh | null) => {
     if (el && !dents.includes(el)) dents.push(el);
   };
-  const tubes = useMemo(() => ({ side: tubeGeo(2.2), cross: tubeGeo(1.7), post: tubeGeo(0.16) }), []);
+  const tubes = useMemo(() => ({ side: tubeGeo(2.3), cross: tubeGeo(1.66), post: tubeGeo(0.16), snorkel: tubeGeo(0.95, 0.06) }), []);
 
   return (
     <group>
-      {/* Carrocería principal (abollable) */}
-      <RoundedBox ref={dent} args={[1.95, 0.72, 4.05]} radius={0.12} smoothness={2} position={[0, 0.42, 0]} material={m.paint} castShadow receiveShadow />
-      {/* Franja inferior oscura (protección de bajos) */}
-      <mesh position={[0, 0.1, 0]} material={m.trim} castShadow>
-        <boxGeometry args={[2.0, 0.16, 4.1]} />
+      {/* ── Carrocería ── */}
+      {/* Caja principal con pasos de rueda recortados (las llantas entran en la carrocería sin atravesarla) */}
+      {/* Núcleo (entre las llantas) y franja superior de lado a lado (abollables) */}
+      <RoundedBox ref={dent} args={[CORE_HALF * 2, 0.72, 4.0]} radius={0.08} smoothness={2} position={[0, 0.38, 0]} material={m.paint} castShadow receiveShadow />
+      <RoundedBox ref={dent} args={[BODY_HALF * 2, 0.74 - ARCH_TOP + 0.02, 4.0]} radius={0.06} smoothness={2} position={[0, (0.74 + ARCH_TOP) / 2 - 0.01, 0]} material={m.paint} castShadow />
+      {/* Laterales bajos entre los pasos de rueda y en las esquinas */}
+      {[-1, 1].flatMap((sx) =>
+        (
+          [
+            [WHEEL_Z.rear + ARCH_HALF, WHEEL_Z.front - ARCH_HALF],
+            [WHEEL_Z.front + ARCH_HALF, 2.0],
+            [-2.0, WHEEL_Z.rear - ARCH_HALF],
+          ] as const
+        ).map(([z0, z1]) => (
+          <mesh key={`${sx}${z0}`} position={[sx * (CORE_HALF + BODY_HALF) / 2, (ARCH_TOP + 0.02) / 2, (z0 + z1) / 2]} material={m.paint} castShadow>
+            <boxGeometry args={[BODY_HALF - CORE_HALF, ARCH_TOP - 0.02, z1 - z0]} />
+          </mesh>
+        )),
+      )}
+      {/* Interior oscuro de los pasos de rueda */}
+      {[-1, 1].flatMap((sx) =>
+        [WHEEL_Z.front, WHEEL_Z.rear].map((z) => (
+          <group key={`${sx}${z}`}>
+            <mesh position={[sx * (CORE_HALF + 0.004), ARCH_TOP / 2, z]} material={m.trim}>
+              <boxGeometry args={[0.01, ARCH_TOP, ARCH_HALF * 2]} />
+            </mesh>
+            <mesh position={[sx * (CORE_HALF + BODY_HALF) / 2, ARCH_TOP - 0.006, z]} material={m.trim}>
+              <boxGeometry args={[BODY_HALF - CORE_HALF, 0.01, ARCH_HALF * 2]} />
+            </mesh>
+          </group>
+        )),
+      )}
+      {/* Franja crema a lo largo de los costados */}
+      {[-1, 1].map((s) => (
+        <mesh key={s} position={[s * 0.953, 0.66, 0]} material={m.accent}>
+          <boxGeometry args={[0.01, 0.07, 3.85]} />
+        </mesh>
+      ))}
+      {/* Bajos y estribos */}
+      <mesh position={[0, -0.06, 0.02]} material={m.trim} castShadow>
+        <boxGeometry args={[1.7, 0.2, 1.45]} />
       </mesh>
-
-      {/* Cabina de cristal cuadrada (abollable) y techo */}
-      <RoundedBox ref={dent} args={[1.8, 0.74, 2.25]} radius={0.08} smoothness={2} position={[0, 1.15, -0.4]} material={m.glass} castShadow />
-      <RoundedBox ref={dent} args={[1.88, 0.1, 2.32]} radius={0.04} smoothness={2} position={[0, 1.56, -0.4]} material={m.paint} castShadow />
-      {/* Pilares */}
-      {[-0.9, 0.9].map((x) => (
-        <mesh key={x} position={[x, 1.15, 0.68]} rotation-x={0.12} material={m.paint}>
-          <boxGeometry args={[0.08, 0.76, 0.1]} />
+      {[-1.0, 1.0].map((x) => (
+        <mesh key={x} position={[x, -0.06, 0.02]} material={m.steel} castShadow>
+          <boxGeometry args={[0.22, 0.05, 1.3]} />
         </mesh>
       ))}
 
-      {/* Portaequipajes del techo con barra de luces LED (se ilumina con las luces) */}
-      <group position={[0, 1.7, -0.4]}>
+      {/* Salpicaderas (fender flares) siguiendo el borde del paso de rueda */}
+      {[-1, 1].flatMap((s) =>
+        [WHEEL_Z.front, WHEEL_Z.rear].map((z) => (
+          <group key={`${s}${z}`} position={[s * 1.0, ARCH_TOP + 0.03, z]}>
+            <mesh material={m.trim} castShadow>
+              <boxGeometry args={[0.24, 0.07, ARCH_HALF * 1.45]} />
+            </mesh>
+            {[-1, 1].map((e) => (
+              <mesh key={e} position={[0, -0.13, e * (ARCH_HALF * 0.86)]} rotation-x={e * 0.95} material={m.trim} castShadow>
+                <boxGeometry args={[0.24, 0.07, 0.34]} />
+              </mesh>
+            ))}
+          </group>
+        )),
+      )}
+
+      {/* Manijas de puerta y línea de puerta */}
+      {[-1, 1].map((s) => (
+        <group key={s}>
+          <mesh position={[s * 0.958, 0.56, -0.05]} material={m.chrome}>
+            <boxGeometry args={[0.02, 0.04, 0.16]} />
+          </mesh>
+          <mesh position={[s * 0.952, 0.38, 0.66]} material={m.trim}>
+            <boxGeometry args={[0.01, 0.6, 0.015]} />
+          </mesh>
+          <mesh position={[s * 0.952, 0.38, -0.2]} material={m.trim}>
+            <boxGeometry args={[0.01, 0.6, 0.015]} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* ── Cabina con ventanas de marco ── */}
+      <RoundedBox ref={dent} args={[1.78, 0.66, CABIN_LEN]} radius={0.05} smoothness={2} position={[0, 1.06, CABIN_Z]} material={m.paint} castShadow />
+      {/* Parabrisas */}
+      <mesh position={[0, 1.07, 0.71]} rotation-x={-0.08} material={m.glass}>
+        <boxGeometry args={[1.56, 0.48, 0.03]} />
+      </mesh>
+      {/* Ventanas laterales */}
+      {[-1, 1].flatMap((s) =>
+        SIDE_WINDOWS.map(([z, len]) => (
+          <mesh key={`${s}${z}`} position={[s * 0.892, 1.1, z]} material={m.glass}>
+            <boxGeometry args={[0.02, 0.42, len]} />
+          </mesh>
+        )),
+      )}
+      {/* Ventana trasera */}
+      <mesh position={[0, 1.1, CABIN_Z - CABIN_LEN / 2 - 0.005]} material={m.glass}>
+        <boxGeometry args={[1.4, 0.42, 0.02]} />
+      </mesh>
+      {/* Techo blanco */}
+      <RoundedBox ref={dent} args={[1.86, 0.1, CABIN_LEN + 0.12]} radius={0.04} smoothness={2} position={[0, 1.43, CABIN_Z]} material={m.accent} castShadow />
+
+      {/* ── Portaequipajes con carga ── */}
+      <group position={[0, 1.58, CABIN_Z + 0.1]}>
         {[-0.82, 0.82].map((x) => (
           <mesh key={x} geometry={tubes.side} material={m.steel} position={[x, 0, 0]} rotation-x={Math.PI / 2} />
         ))}
-        {[-0.85, 0, 0.85].map((z) => (
+        {[-0.95, -0.3, 0.35, 1.0].map((z) => (
           <mesh key={z} geometry={tubes.cross} material={m.steel} position={[0, 0, z]} rotation-z={Math.PI / 2} />
         ))}
-        {[-0.82, 0.82].flatMap((x) => [-0.95, 0.95].map((z) => <mesh key={`${x}${z}`} geometry={tubes.post} material={m.steel} position={[x, -0.07, z]} />))}
-        <mesh position={[0, 0.06, 1.0]} material={m.trim}>
-          <boxGeometry args={[1.5, 0.13, 0.16]} />
+        {[-0.82, 0.82].flatMap((x) => [-1.0, 1.0].map((z) => <mesh key={`${x}${z}`} geometry={tubes.post} material={m.steel} position={[x, -0.07, z]} />))}
+        {/* Barra de luces LED (se ilumina con las luces) */}
+        <mesh position={[0, 0.07, 1.1]} material={m.trim}>
+          <boxGeometry args={[1.4, 0.13, 0.14]} />
         </mesh>
-        <mesh position={[0, 0.06, 1.085]} material={m.headlight}>
-          <boxGeometry args={[1.36, 0.07, 0.02]} />
+        <mesh position={[0, 0.07, 1.175]} material={m.headlight}>
+          <boxGeometry args={[1.26, 0.07, 0.02]} />
         </mesh>
+        {/* Lona enrollada, maleta y bidones */}
+        <mesh position={[0, 0.15, 0.55]} rotation-z={Math.PI / 2} material={m.tarp} castShadow>
+          <cylinderGeometry args={[0.14, 0.14, 1.3, 10]} />
+        </mesh>
+        <RoundedBox args={[0.78, 0.3, 0.6]} radius={0.1} smoothness={2} position={[-0.33, 0.18, -0.25]} material={m.canvas} castShadow />
+        <mesh position={[-0.33, 0.34, -0.25]} material={m.trim}>
+          <boxGeometry args={[0.8, 0.02, 0.06]} />
+        </mesh>
+        {[0.3, 0.58].map((x) => (
+          <group key={x} position={[x, 0.2, -0.75]}>
+            <mesh material={m.olive} castShadow>
+              <boxGeometry args={[0.24, 0.36, 0.44]} />
+            </mesh>
+            <mesh position={[0, 0.2, 0.12]} material={m.trim}>
+              <boxGeometry args={[0.06, 0.06, 0.08]} />
+            </mesh>
+          </group>
+        ))}
       </group>
 
-      {/* Capó con toma de aire y franjas */}
-      <group ref={part("hood")} position={[0, 0.82, 1.2]}>
-        <RoundedBox ref={dent} args={[1.86, 0.12, 1.5]} radius={0.05} smoothness={2} material={m.paint} castShadow />
-        <mesh position={[0, 0.09, 0.05]} material={m.trim}>
-          <boxGeometry args={[0.7, 0.07, 0.5]} />
-        </mesh>
-        {[-0.5, 0.5].map((x) => (
-          <mesh key={x} position={[x, 0.065, 0]} material={m.accent}>
-            <boxGeometry args={[0.14, 0.01, 1.46]} />
+      {/* Escalera trasera pegada a la puerta, del parachoques al techo */}
+      <group position={[-0.5, 0, -2.04]}>
+        {[-0.15, 0.15].map((x) => (
+          <group key={x}>
+            <mesh position={[x, 1.0, 0]} material={m.steel}>
+              <boxGeometry args={[0.04, 1.0, 0.04]} />
+            </mesh>
+            {[0.6, 1.4].map((y) => (
+              <mesh key={y} position={[x, y, 0.03]} material={m.steel}>
+                <boxGeometry args={[0.03, 0.03, 0.07]} />
+              </mesh>
+            ))}
+          </group>
+        ))}
+        {[0.68, 0.92, 1.16, 1.4].map((y) => (
+          <mesh key={y} position={[0, y, 0]} material={m.steel}>
+            <boxGeometry args={[0.3, 0.03, 0.03]} />
           </mesh>
         ))}
       </group>
 
-      {/* Parrilla con barras */}
-      <mesh position={[0, 0.5, 2.03]} material={m.trim}>
-        <boxGeometry args={[0.9, 0.42, 0.04]} />
+      {/* ── Frente ── */}
+      {/* Capó */}
+      <group ref={part("hood")} position={[0, 0.78, 1.32]}>
+        <RoundedBox ref={dent} args={[1.84, 0.08, 1.34]} radius={0.03} smoothness={2} material={m.paint} castShadow />
+        <mesh position={[0, 0.05, -0.1]} material={m.paint}>
+          <boxGeometry args={[0.9, 0.03, 0.9]} />
+        </mesh>
+      </group>
+      {/* Parrilla crema con ranuras */}
+      <mesh position={[0, 0.45, 2.005]} material={m.accent}>
+        <boxGeometry args={[0.8, 0.42, 0.03]} />
       </mesh>
-      {[-0.3, -0.15, 0, 0.15, 0.3].map((x) => (
-        <mesh key={x} position={[x, 0.5, 2.055]} material={m.steel}>
-          <boxGeometry args={[0.05, 0.38, 0.02]} />
+      {[-0.27, -0.16, -0.05, 0.06, 0.17, 0.28].map((x) => (
+        <mesh key={x} position={[x - 0.005, 0.45, 2.025]} material={m.trim}>
+          <boxGeometry args={[0.05, 0.32, 0.02]} />
         </mesh>
       ))}
 
-      {/* Faros redondos */}
-      <mesh ref={part("headlightL")} geometry={lampGeo} position={[-0.7, 0.55, 2.05]} material={m.headlight} />
-      <mesh ref={part("headlightR")} geometry={lampGeo} position={[0.7, 0.55, 2.05]} material={m.headlight} />
-
-      {/* Defensa delantera tubular con faros auxiliares */}
-      <group ref={part("bumperFront")} position={[0, 0.18, 2.18]}>
-        <RoundedBox args={[2.1, 0.3, 0.3]} radius={0.06} smoothness={2} material={m.trim} castShadow />
-        {[-0.55, 0.55].map((x) => (
-          <mesh key={x} position={[x, 0.32, 0.05]} material={m.steel}>
-            <boxGeometry args={[0.08, 0.5, 0.08]} />
-          </mesh>
-        ))}
-        <mesh position={[0, 0.56, 0.05]} material={m.steel}>
-          <boxGeometry args={[1.18, 0.07, 0.07]} />
+      {/* Faros redondos con aro cromado */}
+      {(["headlightL", "headlightR"] as const).map((name) => {
+        const x = name === "headlightL" ? -0.64 : 0.64;
+        return (
+          <group key={name}>
+            <mesh ref={part(name)} geometry={lampGeo} position={[x, 0.48, 2.02]} material={m.headlight} />
+            <mesh geometry={bezelGeo} position={[x, 0.48, 2.03]} material={m.chrome} />
+          </group>
+        );
+      })}
+      {/* Direccionales delanteras */}
+      {[-0.64, 0.64].map((x) => (
+        <mesh key={x} position={[x, 0.22, 2.02]} material={x > 0 ? m.blinkL : m.blinkR}>
+          <boxGeometry args={[0.16, 0.08, 0.03]} />
         </mesh>
-        {[-0.3, 0.3].map((x) => (
-          <mesh key={x} geometry={auxLampGeo} position={[x, 0.56, 0.12]} material={m.headlight} />
+      ))}
+
+      {/* Defensa delantera de acero con cabrestante, ganchos y faros auxiliares */}
+      <group ref={part("bumperFront")} position={[0, 0.1, 2.14]}>
+        <RoundedBox args={[2.06, 0.24, 0.26]} radius={0.05} smoothness={2} material={m.steel} castShadow />
+        <mesh position={[0, 0.06, 0.16]} material={m.trim}>
+          <boxGeometry args={[0.56, 0.2, 0.14]} />
+        </mesh>
+        <mesh position={[0, 0.06, 0.2]} rotation-z={Math.PI / 2} material={m.chrome}>
+          <cylinderGeometry args={[0.07, 0.07, 0.4, 10]} />
+        </mesh>
+        <mesh position={[0, 0.06, 0.25]} material={m.steel}>
+          <boxGeometry args={[0.14, 0.06, 0.06]} />
+        </mesh>
+        {[-0.68, 0.68].map((x) => (
+          <mesh key={x} geometry={hookGeo} position={[x, -0.02, 0.16]} rotation-y={Math.PI / 2} material={m.red} />
+        ))}
+        {[-0.86, 0.86].map((x) => (
+          <group key={x} position={[x, 0.24, 0.02]}>
+            <mesh geometry={auxLampGeo} material={m.trim} />
+            <mesh geometry={auxLampGeo} position={[0, 0, 0.02]} scale={[0.75, 0.75, 1]} material={m.headlight} />
+          </group>
         ))}
         {/* Placa de protección */}
-        <mesh position={[0, -0.2, -0.15]} rotation-x={0.4} material={m.steel}>
-          <boxGeometry args={[1.3, 0.05, 0.4]} />
+        <mesh position={[0, -0.18, -0.16]} rotation-x={0.45} material={m.steel}>
+          <boxGeometry args={[1.2, 0.04, 0.42]} />
         </mesh>
       </group>
-
-      {/* Salpicaderas sobre las llantas */}
-      {[
-        [-1, 1.33],
-        [1, 1.33],
-        [-1, -1.28],
-        [1, -1.28],
-      ].map(([x, z]) => (
-        <mesh key={`${x}${z}`} position={[x! * 1.0, 0.36, z!]} material={m.trim} castShadow>
-          <boxGeometry args={[0.24, 0.14, 1.32]} />
-        </mesh>
-      ))}
-
-      {/* Estribos laterales */}
-      {[-1.05, 1.05].map((x) => (
-        <mesh key={x} position={[x, 0.02, 0.02]} material={m.steel}>
-          <boxGeometry args={[0.24, 0.06, 1.25]} />
-        </mesh>
-      ))}
 
       {/* Snorkel (toma de aire elevada) */}
-      <group position={[1.02, 0, 0.9]}>
-        <mesh position={[0, 1.02, 0]} material={m.trim}>
-          <boxGeometry args={[0.1, 0.9, 0.12]} />
+      <group position={[0.99, 0, 0.6]}>
+        <mesh geometry={tubes.snorkel} position={[0, 1.0, 0]} material={m.trim} />
+        <mesh position={[0, 1.5, 0.06]} material={m.trim}>
+          <boxGeometry args={[0.14, 0.14, 0.26]} />
         </mesh>
-        <mesh position={[0, 1.5, 0.05]} material={m.trim}>
-          <boxGeometry args={[0.12, 0.12, 0.24]} />
-        </mesh>
-      </group>
-
-      {/* Luces traseras verticales */}
-      <mesh ref={part("taillightL")} position={[-0.86, 0.58, -2.03]} material={m.taillight}>
-        <boxGeometry args={[0.16, 0.36, 0.05]} />
-      </mesh>
-      <mesh ref={part("taillightR")} position={[0.86, 0.58, -2.03]} material={m.taillight}>
-        <boxGeometry args={[0.16, 0.36, 0.05]} />
-      </mesh>
-
-      {/* Defensa trasera con gancho de remolque */}
-      <group ref={part("bumperRear")} position={[0, 0.18, -2.1]}>
-        <RoundedBox args={[2.04, 0.28, 0.28]} radius={0.06} smoothness={2} material={m.trim} castShadow />
-        <mesh position={[0, -0.04, -0.22]} rotation-x={Math.PI / 2} material={m.steel}>
-          <torusGeometry args={[0.08, 0.025, 6, 12]} />
-        </mesh>
-      </group>
-
-      {/* Llanta de refacción en la puerta trasera */}
-      <group ref={part("spoiler")} position={[0, 0.95, -2.2]}>
-        <mesh geometry={spareTireGeo} material={m.tire} castShadow />
-        <mesh geometry={spareRimGeo} material={m.rim} />
       </group>
 
       {/* Espejos */}
       {(["mirrorL", "mirrorR"] as const).map((name) => {
         const s = name === "mirrorL" ? -1 : 1;
         return (
-          <group key={name} ref={part(name)} position={[s * 1.04, 1.02, 0.66]}>
-            <mesh material={m.trim} castShadow>
-              <boxGeometry args={[0.2, 0.2, 0.12]} />
+          <group key={name} ref={part(name)} position={[s * 1.0, 0.98, 0.6]}>
+            <mesh position={[-s * 0.06, -0.1, 0]} material={m.steel}>
+              <boxGeometry args={[0.12, 0.03, 0.03]} />
             </mesh>
-            <mesh position={[s * 0.02, 0, -0.065]} material={m.chrome}>
-              <boxGeometry args={[0.15, 0.15, 0.01]} />
+            <mesh material={m.trim} castShadow>
+              <boxGeometry args={[0.06, 0.2, 0.16]} />
+            </mesh>
+            <mesh position={[0, 0, -0.085]} material={m.chrome}>
+              <boxGeometry args={[0.05, 0.16, 0.01]} />
             </mesh>
           </group>
         );
       })}
 
-      {/* Escape lateral */}
-      <mesh position={[-0.7, 0.05, -2.15]} rotation={[Math.PI / 2, 0, 0]} material={m.chrome}>
-        <cylinderGeometry args={[0.07, 0.07, 0.22, 10]} />
+      <Antenna m={m} />
+
+      {/* ── Parte trasera ── */}
+      {/* Calaveras: freno (rojo) arriba y direccional (ámbar) abajo, en ambos lados */}
+      <mesh ref={part("taillightL")} position={[-0.8, 0.5, -2.02]} material={m.taillight}>
+        <boxGeometry args={[0.2, 0.3, 0.05]} />
+      </mesh>
+      <mesh ref={part("taillightR")} position={[0.8, 0.5, -2.02]} material={m.taillight}>
+        <boxGeometry args={[0.2, 0.3, 0.05]} />
+      </mesh>
+      {[-0.8, 0.8].map((x) => (
+        <group key={x}>
+          <mesh position={[x, 0.28, -2.02]} material={x > 0 ? m.blinkL : m.blinkR}>
+            <boxGeometry args={[0.2, 0.11, 0.05]} />
+          </mesh>
+          <mesh position={[x, 0.5, -2.0]} material={m.trim}>
+            <boxGeometry args={[0.26, 0.6, 0.03]} />
+          </mesh>
+        </group>
+      ))}
+
+      <group ref={part("bumperRear")} position={[0, 0.1, -2.1]}>
+        <RoundedBox args={[2.02, 0.24, 0.24]} radius={0.05} smoothness={2} material={m.steel} castShadow />
+        <mesh position={[0, -0.02, -0.18]} rotation-x={Math.PI / 2} material={m.chrome}>
+          <torusGeometry args={[0.08, 0.025, 6, 12]} />
+        </mesh>
+        {/* Luces de reversa */}
+        {[-0.55, 0.55].map((x) => (
+          <mesh key={x} position={[x, 0.02, -0.125]} material={m.reverse}>
+            <boxGeometry args={[0.16, 0.08, 0.02]} />
+          </mesh>
+        ))}
+      </group>
+
+      {/* Llanta de refacción en la puerta trasera */}
+      <group ref={part("spoiler")} position={[0.15, 0.62, -2.2]}>
+        <mesh geometry={spareTireGeo} material={m.tire} castShadow />
+        <mesh geometry={spareRimGeo} material={m.rim} />
+      </group>
+
+      {/* Loderas traseras */}
+      {[-0.96, 0.96].map((x) => (
+        <mesh key={x} position={[x, -0.12, -1.96]} material={m.trim}>
+          <boxGeometry args={[0.42, 0.36, 0.03]} />
+        </mesh>
+      ))}
+
+      {/* Escape */}
+      <mesh position={[-0.62, -0.08, -2.08]} rotation={[Math.PI / 2, 0, 0]} material={m.chrome}>
+        <cylinderGeometry args={[0.065, 0.065, 0.24, 10]} />
       </mesh>
     </group>
   );
 }
 
-// Llanta todoterreno: perfil poligonal (tacos) + aro beadlock + rin oscuro.
-const tireGeo = new CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, WHEEL_WIDTH, 14).rotateZ(Math.PI / 2);
-const treadGeo = new CylinderGeometry(WHEEL_RADIUS * 1.02, WHEEL_RADIUS * 1.02, WHEEL_WIDTH * 0.62, 7).rotateZ(Math.PI / 2);
-const rimGeo = new CylinderGeometry(WHEEL_RADIUS * 0.56, WHEEL_RADIUS * 0.56, WHEEL_WIDTH + 0.02, 8).rotateZ(Math.PI / 2);
-const beadGeo = new TorusGeometry(WHEEL_RADIUS * 0.56, 0.03, 6, 16).rotateY(Math.PI / 2);
-const hubGeo = new CylinderGeometry(0.1, 0.1, WHEEL_WIDTH + 0.06, 6).rotateZ(Math.PI / 2);
+// ── Antena con banderín que se balancea con la inercia ──
+
+const _q = new Quaternion();
+const _v = new Vector3();
+
+function Antenna({ m }: { m: CarMaterials }) {
+  const pivot = useRef<Group>(null);
+  const flag = useRef<Mesh>(null);
+  const s = useRef({ prev: new Vector3(), ax: 0, az: 0, vx: 0, vz: 0, t: 0 });
+  useFrame((_, rawDt) => {
+    const dt = Math.min(rawDt, 0.05);
+    const st = s.current;
+    if (!pivot.current || dt <= 0) return;
+    // Aceleración en espacio del coche: frenar inclina la antena hacia delante, girar hacia el lado.
+    _v.copy(carState.velocity).sub(st.prev).divideScalar(dt);
+    st.prev.copy(carState.velocity);
+    _q.copy(carState.quaternion).invert();
+    _v.applyQuaternion(_q);
+    const tx = Math.max(-0.6, Math.min(0.6, -_v.z * 0.04));
+    const tz = Math.max(-0.6, Math.min(0.6, _v.x * 0.04));
+    // Muelle amortiguado (oscila un poco antes de quedarse quieta).
+    st.vx += ((tx - st.ax) * 90 - st.vx * 6) * dt;
+    st.vz += ((tz - st.az) * 90 - st.vz * 6) * dt;
+    st.ax += st.vx * dt;
+    st.az += st.vz * dt;
+    pivot.current.rotation.set(st.ax, 0, st.az);
+    st.t += dt;
+    if (flag.current) flag.current.rotation.y = Math.sin(st.t * (6 + Math.abs(carState.speed) * 0.5)) * (0.2 + Math.min(0.5, Math.abs(carState.speed) * 0.03));
+  });
+  return (
+    <group ref={pivot} position={[-0.92, 0.82, 1.62]}>
+      <mesh position={[0, 0.7, 0]} material={m.trim}>
+        <cylinderGeometry args={[0.012, 0.02, 1.4, 5]} />
+      </mesh>
+      <mesh ref={flag} position={[0, 1.32, 0]} material={m.tarp}>
+        <boxGeometry args={[0.01, 0.14, 0.24]} />
+      </mesh>
+    </group>
+  );
+}
+
+// ── Rueda todoterreno: banda con tacos alternos + rin de acero crema ──
+
+const TIRE_CORE_R = WHEEL_RADIUS - 0.06;
+const tireGeo = new CylinderGeometry(TIRE_CORE_R, TIRE_CORE_R, WHEEL_WIDTH, 18).rotateZ(Math.PI / 2);
+const lugGeo = (() => {
+  const lugs: BoxGeometry[] = [];
+  const N = 16;
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2;
+    // Dos hileras de tacos desfasadas (patrón típico de llanta de lodo).
+    for (const side of [-1, 1]) {
+      const g = new BoxGeometry(WHEEL_WIDTH * 0.46, 0.1, 0.17);
+      g.translate(side * WHEEL_WIDTH * 0.25, 0, 0);
+      g.rotateX(side * 0.25);
+      g.translate(0, TIRE_CORE_R + 0.025, 0);
+      g.rotateX(a + (side > 0 ? Math.PI / N : 0));
+      lugs.push(g);
+    }
+  }
+  return mergeGeometries(lugs)!;
+})();
+const rimGeo = new CylinderGeometry(WHEEL_RADIUS * 0.52, WHEEL_RADIUS * 0.52, WHEEL_WIDTH + 0.02, 12).rotateZ(Math.PI / 2);
+const rimDishGeo = new CylinderGeometry(WHEEL_RADIUS * 0.3, WHEEL_RADIUS * 0.36, WHEEL_WIDTH + 0.05, 10).rotateZ(Math.PI / 2);
+const hubGeo = new CylinderGeometry(0.08, 0.1, WHEEL_WIDTH + 0.09, 6).rotateZ(Math.PI / 2);
 
 /**
  * Rueda: el grupo exterior gira con la dirección (eje Y) y el interior rueda (eje X).
@@ -260,12 +496,9 @@ export const Wheel = forwardRef<Group, { m: CarMaterials }>(function Wheel({ m }
     <group ref={ref}>
       <group name="spin">
         <mesh geometry={tireGeo} material={m.tire} castShadow />
-        {/* Tacos: un heptágono girado da el contorno "dentado" típico de llanta off-road */}
-        <mesh geometry={treadGeo} material={m.tire} rotation-x={Math.PI / 7} />
+        <mesh geometry={lugGeo} material={m.tire} castShadow />
         <mesh geometry={rimGeo} material={m.rim} />
-        {[-1, 1].map((s) => (
-          <mesh key={s} geometry={beadGeo} material={m.steel} position={[s * (WHEEL_WIDTH / 2 + 0.012), 0, 0]} />
-        ))}
+        <mesh geometry={rimDishGeo} material={m.steel} />
         <mesh geometry={hubGeo} material={m.chrome} />
       </group>
     </group>

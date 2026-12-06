@@ -10,11 +10,11 @@ import {
   useRapier,
   type RapierRigidBody,
 } from "@react-three/rapier";
-import { AdditiveBlending, BufferAttribute, Color, Euler, Group, Mesh, MeshBasicMaterial, Object3D, PointLight, Quaternion, SpotLight, Vector3 } from "three";
+import { AdditiveBlending, BufferAttribute, Color, CylinderGeometry, Curve, Euler, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, PointLight, Quaternion, SpotLight, TubeGeometry, Vector3 } from "three";
 import { glowTexture } from "@/lib/canvasTexture";
 import { envState } from "@/lib/environment";
 import { UNDERGLOW_COLORS } from "@/lib/vehicle";
-import { CarBody, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, useCarMaterials, type DentRefs, type PartName, type PartRefs, type Region } from "./CarModel";
+import { CABIN_Z, CarBody, WHEEL_Z, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, useCarMaterials, type DentRefs, type PartName, type PartRefs, type Region } from "./CarModel";
 import { emitParticles } from "../fx/Particles";
 import { explode } from "../fx/explode";
 import { externalHit } from "@/lib/fxState";
@@ -68,16 +68,67 @@ const DAMAGE = {
   respawnDelay: 4,
 };
 
-/** Conexiones de las ruedas en el espacio del chasis: 0-1 delanteras, 2-3 traseras. */
+/**
+ * Conexiones de las ruedas en el espacio del chasis: 0-1 delanteras, 2-3 traseras.
+ * Van por encima de la base de la carrocería: así las llantas quedan metidas en las salpicaderas
+ * (con la suspensión cargada, el centro de la rueda queda ~0.15 m por debajo de la base).
+ */
+const WHEEL_Y = 0.28;
+/** Llantas justo por fuera del núcleo de la carrocería, dentro de sus pasos de rueda. */
+const WHEEL_X = 0.96;
 const WHEELS: [number, number, number][] = [
-  [-0.92, 0, 1.35],
-  [0.92, 0, 1.35],
-  [-0.92, 0, -1.3],
-  [0.92, 0, -1.3],
+  [-WHEEL_X, WHEEL_Y, WHEEL_Z.front],
+  [WHEEL_X, WHEEL_Y, WHEEL_Z.front],
+  [-WHEEL_X, WHEEL_Y, WHEEL_Z.rear],
+  [WHEEL_X, WHEEL_Y, WHEEL_Z.rear],
 ];
 
-const ENGINE_LOCAL = new Vector3(0, 0.85, 1.3);
+const ENGINE_LOCAL = new Vector3(0, 0.75, 1.3);
+/** Tras este tiempo volcado y parado, el coche se endereza solo. */
+const AUTO_FLIP_DELAY = 3.5;
 const CHARRED = new Color("#2a2326");
+
+/**
+ * Suspensión visual: la carrocería "flota" sobre las ruedas con un muelle amortiguado que
+ * reacciona a la inercia (se hunde al aterrizar y rebota, cabecea al frenar, se inclina en curvas).
+ */
+const BODY_SPRING = { k: 170, c: 9, heave: 0.009, pitch: 0.006, roll: 0.007 };
+
+// Amortiguadores con resorte (coilovers): geometría de altura 1, se estiran según la rueda.
+class Helix extends Curve<Vector3> {
+  constructor() {
+    super();
+  }
+  getPoint(t: number, target = new Vector3()) {
+    const a = t * 7 * Math.PI * 2;
+    return target.set(Math.cos(a) * 0.075, t - 0.5, Math.sin(a) * 0.075);
+  }
+}
+const springGeo = new TubeGeometry(new Helix(), 90, 0.016, 5);
+const damperGeo = new CylinderGeometry(0.04, 0.04, 1, 8);
+const springMat = new MeshStandardMaterial({ color: "#ffc21a", roughness: 0.35, metalness: 0.5 });
+const damperMat = new MeshStandardMaterial({ color: "#2b2a31", roughness: 0.4, metalness: 0.7 });
+const armGeo = new CylinderGeometry(0.035, 0.035, 1, 6);
+const armMat = new MeshStandardMaterial({ color: "#3a3842", roughness: 0.45, metalness: 0.7 });
+/** Puntos de la suspensión (lado +X; se reflejan para el otro lado). */
+const SUSP = {
+  shockTop: [0.6, 0.12], // [x, y] bajo la carrocería (por dentro de la llanta)
+  armPivot: [0.32, -0.1, 0.3], // [x, y, ±z] bajo el chasis (brazo en "A")
+  hubInset: 0.22, // del centro de la llanta hacia dentro
+};
+const _Y = new Vector3(0, 1, 0);
+const _sa = new Vector3();
+const _sb = new Vector3();
+const _sd = new Vector3();
+
+/** Coloca una pieza de altura 1 (eje Y) entre dos puntos. */
+function stretchBetween(o: Object3D, a: Vector3, b: Vector3) {
+  _sd.subVectors(b, a);
+  const len = Math.max(0.01, _sd.length());
+  o.position.addVectors(a, b).multiplyScalar(0.5);
+  o.quaternion.setFromUnitVectors(_Y, _sd.divideScalar(len));
+  o.scale.set(1, len, 1);
+}
 
 const _q = new Quaternion();
 const _qInv = new Quaternion();
@@ -88,6 +139,7 @@ const _dv = new Vector3();
 const _p = new Vector3();
 const _p2 = new Vector3();
 const _euler = new Euler();
+const _acc = new Vector3();
 
 function yawQuat(yaw: number) {
   return new Quaternion().setFromEuler(_euler.set(0, yaw, 0));
@@ -158,7 +210,13 @@ export default function Car() {
   const upsideTimer = useRef(0);
   const hudTick = useRef(0);
   const spots = useRef<(SpotLight | null)[]>([]);
-  const tailLight = useRef<PointLight>(null);
+  const tailLights = useRef<(PointLight | null)[]>([]);
+  const brakeGlows = useRef<(Mesh | null)[]>([]);
+  const bodyRef = useRef<Group>(null);
+  const shocks = useRef<(Group | null)[]>([]);
+  const arms = useRef<(Mesh | null)[]>([]);
+  const susp = useRef({ prevV: new Vector3(), acc: new Vector3(), h: 0, hv: 0, p: 0, pv: 0, r: 0, rv: 0 });
+  const blink = useRef({ side: 0, hold: 0, phase: 0, on: false, active: false });
   const underLight = useRef<PointLight>(null);
   const underGlow = useRef<Mesh>(null);
   const underStrip = useRef<Mesh>(null);
@@ -291,7 +349,7 @@ export default function Car() {
 
     // Punto de impacto en la superficie del coche.
     const k = 1 / Math.max(Math.abs(n.x) / 0.95, Math.abs(n.z) / 2.0, 0.001);
-    const hit = new Vector3(n.x * k, 0.35 + Math.random() * 0.6, n.z * k);
+    const hit = new Vector3(n.x * k, 0.2 + Math.random() * 0.6, n.z * k);
     const inward = new Vector3(-n.x, -0.15, -n.z).normalize();
     const strength = Math.min(0.12 + amount * 0.012, 0.45);
     const radius = 0.8 + amount * 0.015;
@@ -316,14 +374,17 @@ export default function Car() {
     if (carState.health <= 0) destroy(worldDir);
   };
 
-  const placeCar = (position: [number, number, number], yaw: number) => {
+  const placeCar = (position: [number, number, number], yaw: number, roll = 0) => {
     const b = body.current;
     if (!b) return;
     b.setTranslation({ x: position[0], y: position[1], z: position[2] }, true);
-    b.setRotation(yawQuat(yaw), true);
+    b.setRotation(roll ? new Quaternion().setFromEuler(_euler.set(0, yaw, roll, "YXZ")) : yawQuat(yaw), true);
     b.setLinvel({ x: 0, y: 0, z: 0 }, true);
     b.setAngvel({ x: 0, y: 0, z: 0 }, true);
     steer.current = 0;
+    Object.assign(susp.current, { h: 0, hv: 0, p: 0, pv: 0, r: 0, rv: 0 });
+    susp.current.prevV.set(0, 0, 0);
+    susp.current.acc.set(0, 0, 0);
     damage.current.skip = 3;
     damage.current.prevVel.set(0, 0, 0);
     damage.current.pending = null;
@@ -488,7 +549,7 @@ export default function Car() {
 
 
     if (carState.debugPlace) {
-      placeCar(carState.debugPlace.position, carState.debugPlace.yaw);
+      placeCar(carState.debugPlace.position, carState.debugPlace.yaw, carState.debugPlace.roll);
       carState.debugPlace = null;
     }
 
@@ -511,7 +572,35 @@ export default function Car() {
     // Faros: algo más intensos de noche (el ojo se adapta a la oscuridad).
     for (const s of spots.current) if (s) s.intensity = lightsOn ? 110 + envState.night * 60 : 0;
     // Reflejo rojo de las luces traseras en el suelo.
-    if (tailLight.current) tailLight.current.intensity = carState.destroyed ? 0 : carState.braking ? 14 : lightsOn ? 5 : 0;
+    const tail = carState.destroyed ? 0 : carState.braking ? 8 : lightsOn ? 3 : 0;
+    for (const l of tailLights.current) if (l) l.intensity = tail;
+    const glow = carState.destroyed ? 0 : carState.braking ? 0.95 : lightsOn ? 0.35 : 0;
+    for (const gm of brakeGlows.current) {
+      if (!gm) continue;
+      gm.visible = glow > 0;
+      (gm.material as MeshBasicMaterial).opacity = glow;
+    }
+    // Reversa: luces blancas al ir hacia atrás.
+    m.reverse.emissiveIntensity = !carState.destroyed && carState.speed < -0.4 ? 3.5 : 0;
+
+    // Direccionales automáticas al girar (+ intermitentes de emergencia con Q o si vuelca).
+    const bk = blink.current;
+    if (Math.abs(steer.current) > 0.22 && Math.abs(carState.speed) > 0.5 && !carState.destroyed) {
+      bk.side = Math.sign(steer.current);
+      bk.hold = 0.6;
+    } else if ((bk.hold -= delta) <= 0) bk.side = 0;
+    const hazards = (game.hazards || upsideTimer.current > 1.2) && !carState.destroyed;
+    const active = hazards || bk.side !== 0;
+    if (active && !bk.active) bk.phase = 0;
+    bk.active = active;
+    bk.phase += delta;
+    const on = active && bk.phase % 0.72 < 0.4;
+    if (on !== bk.on) {
+      bk.on = on;
+      if (active || !on) gameAudio.blinker(on);
+    }
+    m.blinkL.emissiveIntensity = on && (hazards || bk.side > 0) ? 6 : 0.25;
+    m.blinkR.emissiveIntensity = on && (hazards || bk.side < 0) ? 6 : 0.25;
     // Underglow: luz neón real bajo el coche + resplandor en el suelo.
     const ug = UNDERGLOW_COLORS[game.underglow] ?? null;
     if (underLight.current) {
@@ -544,6 +633,64 @@ export default function Car() {
       if (wheel) wheel.getWorldPosition(carState.rearWheels[i]!);
     }
 
+    // Suspensión visual de la carrocería (muelle amortiguado excitado por la inercia).
+    const sp = susp.current;
+    const sdt = Math.min(delta, 0.05);
+    if (sdt > 0) {
+      _acc.copy(carState.velocity).sub(sp.prevV).divideScalar(sdt);
+      sp.prevV.copy(carState.velocity);
+      _acc.clampLength(0, 60);
+      sp.acc.lerp(_acc, Math.min(1, sdt * 18));
+      // Fuerza específica (aceleración + gravedad) en ejes del coche.
+      _p.set(sp.acc.x, sp.acc.y + 9.81, sp.acc.z).applyQuaternion(_qInv.copy(carState.quaternion).invert());
+      const hT = Math.max(-0.16, Math.min(0.09, -(_p.y - 9.81) * BODY_SPRING.heave));
+      const pT = Math.max(-0.07, Math.min(0.07, -_p.z * BODY_SPRING.pitch));
+      const rT = Math.max(-0.07, Math.min(0.07, _p.x * BODY_SPRING.roll));
+      const n = Math.ceil(sdt / (1 / 120));
+      const h = sdt / n;
+      for (let i = 0; i < n; i++) {
+        sp.hv += ((hT - sp.h) * BODY_SPRING.k - sp.hv * BODY_SPRING.c) * h;
+        sp.pv += ((pT - sp.p) * BODY_SPRING.k - sp.pv * BODY_SPRING.c) * h;
+        sp.rv += ((rT - sp.r) * BODY_SPRING.k - sp.rv * BODY_SPRING.c) * h;
+        sp.h += sp.hv * h;
+        sp.p += sp.pv * h;
+        sp.r += sp.rv * h;
+      }
+      sp.h = Math.max(-0.2, Math.min(0.14, sp.h));
+      if (bodyRef.current) {
+        bodyRef.current.position.y = sp.h;
+        bodyRef.current.rotation.set(sp.p, 0, sp.r);
+      }
+    }
+    // Suspensión: amortiguador (carrocería → mangueta) y brazos en "A" (chasis → mangueta).
+    // Los puntos de la carrocería siguen al muelle visual (altura, cabeceo e inclinación).
+    const bodyY = (x: number, y: number, z: number) => y + sp.h - sp.p * z + sp.r * x;
+    for (let i = 0; i < 4; i++) {
+      const wheel = wheelRefs.current[i];
+      const conn = WHEELS[i];
+      if (!wheel || !conn) continue;
+      const sx = Math.sign(conn[0]);
+      const z = conn[2];
+      const hubX = sx * (Math.abs(conn[0]) - SUSP.hubInset);
+      const wy = wheel.position.y;
+      const sh = shocks.current[i];
+      if (sh) {
+        const tx = sx * SUSP.shockTop[0]!;
+        _sa.set(tx, bodyY(tx, SUSP.shockTop[1]!, z), z);
+        _sb.set(hubX, wy + 0.04, z);
+        stretchBetween(sh, _sa, _sb);
+      }
+      for (let k = 0; k < 2; k++) {
+        const arm = arms.current[i * 2 + k];
+        if (!arm) continue;
+        const px = sx * SUSP.armPivot[0]!;
+        const pz = z + (k ? 1 : -1) * SUSP.armPivot[2]!;
+        _sa.set(px, bodyY(px, SUSP.armPivot[1]!, pz), pz);
+        _sb.set(hubX, wy - 0.06, z);
+        stretchBetween(arm, _sa, _sb);
+      }
+    }
+
     // Reaparecer tras explotar, reparado.
     if (carState.destroyed && performance.now() - d.destroyedAt > DAMAGE.respawnDelay * 1000) {
       const p = carState.position;
@@ -555,6 +702,10 @@ export default function Car() {
     _up.set(0, 1, 0).applyQuaternion(carState.quaternion);
     upsideTimer.current = _up.y < 0.3 && Math.abs(carState.speed) < 3 && !carState.destroyed ? upsideTimer.current + delta : 0;
     game.setUpsideDown(upsideTimer.current > 1.2);
+    if (upsideTimer.current > AUTO_FLIP_DELAY) {
+      upsideTimer.current = 0;
+      input.resetRequested = true;
+    }
 
     if (input.resetRequested) {
       input.resetRequested = false;
@@ -597,28 +748,50 @@ export default function Car() {
           if (payload.other.rigidBody?.isDynamic()) carState.softHitUntil = performance.now() + 300;
         }}
       >
-        {/* Centro de masa bajo (por debajo del eje de las ruedas): el coche no se inclina en las curvas. */}
+        {/* Carrocería. Centro de masa bajo (≈0.6 m sobre el suelo): el coche apenas se inclina en las curvas. */}
         <CuboidCollider
-          args={[0.9, 0.4, 1.95]}
-          position={[0, 0.45, 0]}
+          args={[1.0, 0.4, 2.05]}
+          position={[0, 0.36, 0]}
           friction={0.3}
           restitution={0.1}
           massProperties={{
             mass: TUNING.chassisMass,
-            centerOfMass: { x: 0, y: -0.75, z: 0 },
+            centerOfMass: { x: 0, y: -0.46, z: 0 },
             principalAngularInertia: { x: 180, y: 200, z: 60 },
             angularInertiaLocalFrame: { x: 0, y: 0, z: 0, w: 1 },
           }}
         />
+        {/* Cabina, techo y portaequipajes (sin masa): al volcar, el coche se apoya en el techo y no atraviesa el suelo. */}
+        <CuboidCollider args={[0.92, 0.52, 1.4]} position={[0, 1.26, CABIN_Z]} friction={0.4} restitution={0.05} density={0} />
         <group ref={chassis}>
-          <CarBody m={m} parts={parts} dents={dents} />
+          <group ref={bodyRef}>
+            <CarBody m={m} parts={parts} dents={dents} />
+            {/* Resplandor de las calaveras (freno / luces) */}
+            {[-0.8, 0.8].map((x, i) => (
+              <mesh key={x} ref={(el) => void (brakeGlows.current[i] = el)} position={[x, 0.5, -2.08]} rotation-y={Math.PI} visible={false} renderOrder={2}>
+                <planeGeometry args={[0.95, 0.95]} />
+                <meshBasicMaterial map={glowTex} color="#ff2236" transparent opacity={0} blending={AdditiveBlending} depthWrite={false} toneMapped={false} />
+              </mesh>
+            ))}
+          </group>
+          {WHEELS.map((_, i) => (
+            <group key={i}>
+              <group ref={(el) => void (shocks.current[i] = el)}>
+                <mesh geometry={springGeo} material={springMat} castShadow />
+                <mesh geometry={damperGeo} material={damperMat} scale={[1, 0.92, 1]} />
+              </group>
+              {[0, 1].map((k) => (
+                <mesh key={k} ref={(el) => void (arms.current[i * 2 + k] = el)} geometry={armGeo} material={armMat} castShadow />
+              ))}
+            </group>
+          ))}
           {/* Faros: solo luz real proyectada (sin conos falsos). */}
           {[-1, 1].map((s, i) => (
             <group key={s}>
-              <primitive object={spotTargets[i]!} position={[s * 1.1, -1.1, 14]} />
+              <primitive object={spotTargets[i]!} position={[s * 1.1, -0.9, 14]} />
               <spotLight
                 ref={(el) => void (spots.current[i] = el)}
-                position={[s * 0.7, 0.55, 2.1]}
+                position={[s * 0.64, 0.48, 2.12]}
                 target={spotTargets[i]}
                 angle={0.5}
                 penumbra={0.85}
@@ -630,14 +803,16 @@ export default function Car() {
             </group>
           ))}
           {/* Luces traseras: reflejo rojo real detrás del coche. */}
-          <pointLight ref={tailLight} position={[0, 0.45, -2.6]} color="#ff2030" intensity={0} distance={7} decay={1.8} />
+          {[-0.85, 0.85].map((x, i) => (
+            <pointLight key={x} ref={(el) => void (tailLights.current[i] = el)} position={[x, 0.45, -2.2]} color="#ff2030" intensity={0} distance={6} decay={1.8} />
+          ))}
           {/* Underglow: luz bajo el chasis, tira emisiva y resplandor en el suelo. */}
-          <pointLight ref={underLight} position={[0, -0.45, 0]} color="#00e5ff" intensity={0} distance={6} decay={1.6} />
-          <mesh ref={underStrip} position={[0, 0.0, 0]} rotation-x={Math.PI / 2} visible={false}>
+          <pointLight ref={underLight} position={[0, -0.32, 0]} color="#00e5ff" intensity={0} distance={6} decay={1.6} />
+          <mesh ref={underStrip} position={[0, -0.17, 0]} rotation-x={Math.PI / 2} visible={false}>
             <planeGeometry args={[1.6, 3.5]} />
             <meshBasicMaterial color="#00e5ff" toneMapped={false} />
           </mesh>
-          <mesh ref={underGlow} position={[0, -0.95, 0]} rotation-x={-Math.PI / 2} visible={false} renderOrder={1}>
+          <mesh ref={underGlow} position={[0, -0.6, 0]} rotation-x={-Math.PI / 2} visible={false} renderOrder={1}>
             <planeGeometry args={[5.5, 7.5]} />
             <meshBasicMaterial map={glowTex} color="#00e5ff" transparent opacity={0.9} blending={AdditiveBlending} depthWrite={false} toneMapped={false} />
           </mesh>

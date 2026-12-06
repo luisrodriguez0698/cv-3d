@@ -102,29 +102,48 @@ export function MissionTracker() {
 }
 
 /** Avisos de logro estilo consola (arriba a la derecha). */
-export function AchievementToasts() {
+export function AchievementToasts({ compact = false }: { compact?: boolean }) {
   const toasts = useProgress((s) => s.toasts);
   return (
-    <div className="pointer-events-none absolute top-28 right-4 flex flex-col items-end gap-2 sm:top-32" aria-live="polite">
+    <div
+      className={
+        compact
+          ? // Móvil: arriba al centro, bajo la barra superior, sin tapar los controles.
+            "pointer-events-none absolute inset-x-0 top-[calc(max(8px,env(safe-area-inset-top))+46px)] z-40 flex flex-col items-center gap-1.5"
+          : "pointer-events-none absolute top-28 right-4 flex flex-col items-end gap-2 sm:top-32"
+      }
+      aria-live="polite"
+    >
       {toasts.map((t) => (
-        <AchievementToast key={t.key} icon={t.achievement.icon} title={t.achievement.title} text={t.achievement.text} />
+        <AchievementToast key={t.key} compact={compact} icon={t.achievement.icon} title={t.achievement.title} text={t.achievement.text} />
       ))}
     </div>
   );
 }
 
-function AchievementToast({ icon, title, text }: { icon: string; title: string; text: string }) {
+function AchievementToast({ icon, title, text, compact }: { icon: string; title: string; text: string; compact: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const tl = gsap
       .timeline()
-      .fromTo(el, { xPercent: 120, autoAlpha: 0 }, { xPercent: 0, autoAlpha: 1, duration: 0.5, ease: "back.out(1.6)" })
+      .fromTo(el, compact ? { yPercent: -120, autoAlpha: 0 } : { xPercent: 120, autoAlpha: 0 }, { xPercent: 0, yPercent: 0, autoAlpha: 1, duration: 0.5, ease: "back.out(1.6)" })
       .fromTo(el.querySelector(".ach-icon"), { scale: 0, rotate: -120 }, { scale: 1, rotate: 0, duration: 0.5, ease: "back.out(3)" }, "-=0.2")
-      .to(el, { xPercent: 120, autoAlpha: 0, duration: 0.4, ease: "power2.in" }, 3.7);
+      .to(el, compact ? { yPercent: -120, autoAlpha: 0, duration: 0.4, ease: "power2.in" } : { xPercent: 120, autoAlpha: 0, duration: 0.4, ease: "power2.in" }, 3.7);
     return () => void tl.kill();
-  }, []);
+  }, [compact]);
+  if (compact) {
+    return (
+      <div ref={ref} role="status" className="flex max-w-[60vw] items-center gap-2 rounded-full bg-ink/90 py-1 pr-4 pl-1 text-cream shadow-xl ring-2 ring-sun/70">
+        <span className="ach-icon grid size-8 shrink-0 place-items-center rounded-full bg-sun/20 text-base ring-2 ring-sun">{icon}</span>
+        <p className="min-w-0 truncate text-sm">
+          <span className="font-bold text-sun">🏆 Logro: </span>
+          <span className="font-display font-bold">{title}</span>
+        </p>
+      </div>
+    );
+  }
   return (
     <div ref={ref} role="status" className="flex w-72 items-center gap-3 rounded-2xl bg-ink/92 p-3 text-cream shadow-2xl ring-2 ring-sun/70">
       <span className="ach-icon grid size-12 shrink-0 place-items-center rounded-full bg-sun/20 text-2xl ring-2 ring-sun">{icon}</span>

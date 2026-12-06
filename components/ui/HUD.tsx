@@ -12,6 +12,7 @@ import VehicleToggles, { EngineOffBanner } from "./VehicleToggles";
 import { AchievementToasts, MissionTracker } from "./Progress";
 import { useIsTouch } from "./TouchControls";
 import MobileHUD from "./MobileHUD";
+import StuntPopup from "./StuntPopup";
 
 /** "Pulsa E / toca para ver": botón para que también funcione en táctil. */
 function InteractPrompt({ isTouch }: { isTouch: boolean }) {
@@ -146,7 +147,7 @@ export function ControlsHelp({ visible }: { visible: boolean }) {
         🖱️ Arrastra: cámara · Rueda: zoom · <span className="kbd">C</span> centrar · <span className="kbd">B</span> claxon · <span className="kbd">M</span> sonido
       </p>
       <p>
-        <span className="kbd">I</span> motor · <span className="kbd">L</span> luces · <span className="kbd">N</span> día / noche · <span className="kbd">U</span> luz inferior · <span className="kbd">T</span> lluvia
+        <span className="kbd">I</span> motor · <span className="kbd">L</span> luces · <span className="kbd">Q</span> intermitentes · <span className="kbd">N</span> día / noche · <span className="kbd">U</span> luz inferior · <span className="kbd">T</span> lluvia
       </p>
     </div>
   );
@@ -164,7 +165,8 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
     <>
       <InteractPrompt isTouch={isTouch} />
       <SkillToasts />
-      <AchievementToasts />
+      <AchievementToasts compact={isTouch} />
+      <StuntPopup />
       <EngineOffBanner />
       {destroyed && (
         <div className="absolute inset-x-0 top-1/3 flex justify-center">

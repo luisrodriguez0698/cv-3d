@@ -1,5 +1,6 @@
 "use client";
 
+import { routeState } from "@/lib/route";
 import { useEffect, useRef } from "react";
 import { carState } from "@/lib/carState";
 import { ISLAND_RADIUS, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, ZONES } from "@/lib/world";
@@ -78,6 +79,16 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(z.name[0]!, X(z.position[0]), Y(z.position[1]) + 0.5);
+      }
+      // Ruta GPS hacia el objetivo.
+      if (routeState.active && routeState.points.length > 1) {
+        ctx.strokeStyle = "#3fa9ff";
+        ctx.lineWidth = 3.5;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        routeState.points.forEach(([x, z], i) => (i ? ctx.lineTo(X(x), Y(z)) : ctx.moveTo(X(x), Y(z))));
+        ctx.stroke();
       }
       // Objetivo de la misión: anillo pulsante.
       const pr = useProgress.getState();

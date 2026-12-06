@@ -37,7 +37,7 @@ const STEPS = [
   { keys: ["E"], text: "Ver la información de lo que tienes cerca" },
   { keys: ["R"], text: "Enderezar el coche si vuelcas" },
   { keys: ["🖱️", "C"], text: "Arrastra para mover la cámara · C para centrarla" },
-  { keys: ["I", "L"], text: "Encender / apagar el motor y las luces" },
+  { keys: ["I", "L", "Q"], text: "Motor, luces e intermitentes (las direccionales se activan solas al girar)" },
   { keys: ["N", "U", "T"], text: "Día / noche · luz neón · lluvia" },
   { keys: ["🎯"], text: "Sigue la flecha: recorre mi CV, busca 10 tokens </> y logros" },
 ];
