@@ -13,6 +13,12 @@ import { AchievementToasts, MissionTracker } from "./Progress";
 import { useIsTouch } from "./TouchControls";
 import MobileHUD from "./MobileHUD";
 import StuntPopup from "./StuntPopup";
+import Intro from "./Intro";
+import TourCard, { TourButton } from "./TourCard";
+import RallyHUD, { RallyButton } from "./RallyHUD";
+import PhotoMode, { PhotoButton } from "./PhotoMode";
+import { useTour } from "@/store/useTour";
+import { cv } from "@/data/cv";
 
 /** "Pulsa E / toca para ver": botón para que también funcione en táctil. */
 function InteractPrompt({ isTouch }: { isTouch: boolean }) {
@@ -133,12 +139,14 @@ function TeleportMenu() {
 }
 
 export function ControlsHelp({ visible }: { visible: boolean }) {
-  if (!visible) return null;
+  // Durante el recorrido guiado nadie conduce: se oculta para no tapar la tarjeta de la parada.
+  const touring = useTour((s) => s.active);
+  if (!visible || touring) return null;
   return (
     <div className="pointer-events-none max-w-md rounded-2xl bg-white/90 p-3 text-xs leading-7 text-ink shadow-lg backdrop-blur">
       <p>
         <span className="kbd">W</span> <span className="kbd">S</span> acelerar / frenar · <span className="kbd">A</span> <span className="kbd">D</span> girar ·{" "}
-        <span className="kbd">Espacio</span> derrapar
+        <span className="kbd">Espacio</span> derrapar · en el aire <span className="kbd">Espacio</span>+<span className="kbd">A</span>/<span className="kbd">D</span> giro, +<span className="kbd">W</span>/<span className="kbd">S</span> mortal
       </p>
       <p>
         <span className="kbd">E</span> ver info · <span className="kbd">R</span> enderezar · <span className="kbd">H</span> ocultar ayuda
@@ -158,7 +166,12 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
   const upsideDown = useGame((s) => s.upsideDown);
   const destroyed = useGame((s) => s.destroyed);
   const isTouch = useIsTouch();
+  const intro = useGame((s) => s.intro);
+  const photoMode = useGame((s) => s.photoMode);
   if (phase !== "playing") return null;
+  // Durante la intro de cámara solo se ve el título.
+  if (intro === "playing") return <Intro />;
+  if (photoMode) return <PhotoMode isTouch={isTouch} />;
 
   // Mensajes comunes a escritorio y móvil.
   const overlays = (
@@ -167,6 +180,9 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
       <SkillToasts />
       <AchievementToasts compact={isTouch} />
       <StuntPopup />
+      <TourCard compact={isTouch} />
+      <RallyHUD compact={isTouch} />
+      <Intro />
       <EngineOffBanner />
       {destroyed && (
         <div className="absolute inset-x-0 top-1/3 flex justify-center">
@@ -205,7 +221,10 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
             </Link>
             <ZonePill />
             <SoundToggle />
+            <PhotoButton className="size-9 text-base" />
             <VehicleToggles />
+            <TourButton />
+            <RallyButton />
           </div>
           <div className="hidden sm:block">
             <Minimap />
@@ -216,6 +235,11 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
           <Link href="/cv" className="rounded-full bg-coral px-3 py-1.5 text-sm font-bold whitespace-nowrap text-white shadow-lg">
             CV clásico
           </Link>
+          {cv.profile.cvPdf && (
+            <a href={cv.profile.cvPdf} download className="rounded-full bg-white/90 px-3 py-1.5 text-sm font-bold whitespace-nowrap text-ink shadow-lg hover:bg-white" title="Descargar mi CV en PDF">
+              📄 Descargar CV
+            </a>
+          )}
           <TeleportMenu />
         </div>
       </div>

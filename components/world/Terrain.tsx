@@ -13,7 +13,7 @@ import {
   PlaneGeometry,
   type WebGLProgramParametersWithUniforms,
 } from "three";
-import { ISLAND_RADIUS, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, ROAD_WIDTH, seededRandom } from "@/lib/world";
+import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, ROAD_WIDTH, TRAIL, seededRandom, trailDistance, CREEK, creekDistance } from "@/lib/world";
 import { envState } from "@/lib/environment";
 import { BEACH_START, TERRAIN_SEGMENTS, TERRAIN_SIZE, heightAt, heightfieldData } from "@/lib/terrain";
 
@@ -33,6 +33,11 @@ function Ground() {
     const rock = new Color("#8f8478");
     const rockDark = new Color("#776c63");
     const snow = new Color("#f4f2ee");
+    const dirt = new Color("#b98d5c");
+    const dirtDark = new Color("#a47a4c");
+    const pebble = new Color("#9c8f7a");
+    const pebbleDark = new Color("#7d7262");
+    const mud = new Color("#8a6a45");
     const c = new Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -51,7 +56,12 @@ function Ground() {
       const h = (y0 + y1 + y2) / 3;
       // Pendiente aproximada del triángulo (diferencia de alturas / tamaño de celda).
       const slope = (Math.max(y0, y1, y2) - Math.min(y0, y1, y2)) / (TERRAIN_SIZE / TERRAIN_SEGMENTS);
-      if (r < BEACH_START - 3 && h > 15.5 + n * 2) c.copy(snow);
+      const onTrail = trailDistance(cx, cz).d < TRAIL.width / 2 + 0.6 || Math.hypot(cx - LOOKOUT.position[0], cz - LOOKOUT.position[1]) < LOOKOUT.radius;
+      const creek = r < 100 ? creekDistance(cx, cz).d : 99;
+      if (creek < CREEK.bed + 1) c.copy(n < 0.5 ? pebble : pebbleDark);
+      else if (creek < CREEK.bed + 3.5) c.copy(n < 0.6 ? mud : dirtDark);
+      else if (onTrail) c.copy(n < 0.5 ? dirt : dirtDark);
+      else if (r < BEACH_START - 3 && h > 15.5 + n * 2) c.copy(snow);
       else if (r < BEACH_START - 3 && (slope > 0.75 || h > 11)) c.copy(n < 0.5 ? rock : rockDark);
       else if (r < BEACH_START - 3 && h > 4) c.copy(n < 0.5 ? dryGrass : grassB);
       else if (r < BEACH_START - 3) c.copy(n < 0.33 ? grassA : n < 0.66 ? grassB : grassC);

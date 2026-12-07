@@ -3,7 +3,7 @@
 import { routeState } from "@/lib/route";
 import { useEffect, useRef } from "react";
 import { carState } from "@/lib/carState";
-import { ISLAND_RADIUS, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, ZONES } from "@/lib/world";
+import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, TRAIL, ZONES } from "@/lib/world";
 import { useGame } from "@/store/useGame";
 import { MISSION, useProgress } from "@/store/useProgress";
 
@@ -64,6 +64,26 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
       ctx.beginPath();
       ctx.arc(SIZE / 2, SIZE / 2, PLAZA_RADIUS * k, 0, Math.PI * 2);
       ctx.fill();
+      // Camino de tierra y mirador.
+      ctx.strokeStyle = "#a47a4c";
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      TRAIL.points.forEach(([x, z], i) => (i ? ctx.lineTo(X(x), Y(z)) : ctx.moveTo(X(x), Y(z))));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#6d4527";
+      ctx.beginPath();
+      const lx = X(LOOKOUT.position[0]);
+      const ly = Y(LOOKOUT.position[1]);
+      ctx.moveTo(lx, ly - 6);
+      ctx.lineTo(lx + 5.5, ly + 4);
+      ctx.lineTo(lx - 5.5, ly + 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
       // Zonas
       const current = useGame.getState().currentZone;
       for (const z of ZONES) {
@@ -82,7 +102,7 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
       }
       // Ruta GPS hacia el objetivo.
       if (routeState.active && routeState.points.length > 1) {
-        ctx.strokeStyle = "#3fa9ff";
+        ctx.strokeStyle = routeState.color;
         ctx.lineWidth = 3.5;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";

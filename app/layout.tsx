@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
+import { Analytics } from "@vercel/analytics/next";
 import { cv } from "@/data/cv";
 import "./globals.css";
 
@@ -59,7 +60,11 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="es" className={`${display.variable} ${body.variable}`}>
-      <body>{children}</body>
+      <body>
+        {children}
+        {/* Visitas, dispositivos y páginas (panel "Analytics" del proyecto en Vercel). */}
+        <Analytics />
+      </body>
     </html>
   );
 }

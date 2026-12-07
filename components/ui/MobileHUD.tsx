@@ -11,6 +11,10 @@ import Minimap from "./Minimap";
 import SoundToggle from "./SoundToggle";
 import VehicleToggles from "./VehicleToggles";
 import { MissionTracker } from "./Progress";
+import { TourButton } from "./TourCard";
+import { RallyButton } from "./RallyHUD";
+import { PhotoButton } from "./PhotoMode";
+import { cv } from "@/data/cv";
 
 const MENU_ID = "menu";
 
@@ -76,9 +80,15 @@ function MobileMenu() {
           </button>
         </div>
 
+        <div className="grid gap-2">
+          <TourButton className="w-full justify-center py-2.5 text-base" onStart={close} />
+          <RallyButton className="w-full justify-center py-2.5 text-base" onStart={close} />
+        </div>
+
         <p className="mt-4 mb-2 text-[11px] font-bold tracking-wider text-ink/50 uppercase">Coche y ambiente</p>
         <div className="flex flex-wrap gap-2 [&_button]:ring-1 [&_button]:ring-ink/10">
           <SoundToggle />
+          <PhotoButton className="size-10" onStart={close} />
           <VehicleToggles />
         </div>
 
@@ -112,6 +122,11 @@ function MobileMenu() {
           <Link href="/" className="rounded-xl bg-ink px-3 py-2.5 text-center text-sm font-bold text-cream">
             ← Salir
           </Link>
+          {cv.profile.cvPdf && (
+            <a href={cv.profile.cvPdf} download className="col-span-2 rounded-xl bg-white px-3 py-2.5 text-center text-sm font-bold text-ink ring-1 ring-ink/10">
+              📄 Descargar CV en PDF
+            </a>
+          )}
         </div>
       </div>
     </div>

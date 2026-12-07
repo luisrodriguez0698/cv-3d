@@ -3,7 +3,7 @@
 import { forwardRef, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { RoundedBox } from "@react-three/drei";
-import { BoxGeometry, CylinderGeometry, Group, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, Quaternion, TorusGeometry, Vector3 } from "three";
+import { BoxGeometry, CylinderGeometry, Group, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, Quaternion, TorusGeometry, Vector3, type WebGLProgramParametersWithUniforms } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { carState } from "@/lib/carState";
 
@@ -20,20 +20,67 @@ const ARCH_TOP = 0.5;
 const ARCH_HALF = WHEEL_RADIUS + 0.12;
 export const PAINT_COLOR = "#e8573f";
 
+/**
+ * Barro: uniforms compartidos por los materiales del coche. `uDirt` (0..1) lo actualiza Car
+ * desde carState.dirt y `uCarInv` es la inversa de la matriz del chasis (para saber la altura
+ * de cada punto respecto al coche: el barro sube desde abajo).
+ */
+export const mudUniforms = { uDirt: { value: 0 }, uCarInv: { value: new Matrix4() } };
+
+function withMud<T extends MeshStandardMaterial>(m: T): T {
+  m.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
+    shader.uniforms.uDirt = mudUniforms.uDirt;
+    shader.uniforms.uCarInv = mudUniforms.uCarInv;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform mat4 uCarInv;\nvarying vec3 vCarPos;")
+      .replace("#include <project_vertex>", "#include <project_vertex>\nvCarPos = (uCarInv * modelMatrix * vec4(transformed, 1.0)).xyz;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+         uniform float uDirt;
+         varying vec3 vCarPos;
+         float mudHash(vec3 p) { return fract(sin(dot(p, vec3(17.1, 113.7, 61.3))) * 43758.5453); }
+         float mudNoise(vec3 p) {
+           vec3 i = floor(p), f = fract(p);
+           f = f * f * (3.0 - 2.0 * f);
+           return mix(mix(mix(mudHash(i), mudHash(i + vec3(1,0,0)), f.x), mix(mudHash(i + vec3(0,1,0)), mudHash(i + vec3(1,1,0)), f.x), f.y),
+                      mix(mix(mudHash(i + vec3(0,0,1)), mudHash(i + vec3(1,0,1)), f.x), mix(mudHash(i + vec3(0,1,1)), mudHash(i + vec3(1,1,1)), f.x), f.y), f.z);
+         }`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+         float mudN = mudNoise(vCarPos * 2.6) * 0.65 + mudNoise(vCarPos * 7.0) * 0.35;
+         // Sube desde los bajos: con uDirt = 1 cubre hasta las ventanas, con salpicaduras sueltas.
+         float mudLine = mix(-0.35, 1.0, uDirt);
+         float mudMask = smoothstep(mudLine, mudLine - 0.3, vCarPos.y + (mudN - 0.5) * 0.9);
+         mudMask = max(mudMask, step(1.0 - uDirt * 0.14, mudNoise(vCarPos * 5.0 + 3.1)) * uDirt);
+         mudMask *= step(0.01, uDirt);
+         vec3 mudCol = mix(vec3(0.36, 0.26, 0.16), vec3(0.5, 0.38, 0.24), mudN);
+         diffuseColor.rgb = mix(diffuseColor.rgb, mudCol, mudMask * 0.92);`,
+      )
+      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.97, mudMask);")
+      .replace("#include <metalnessmap_fragment>", "#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - mudMask;");
+  };
+  m.customProgramCacheKey = () => "mud";
+  return m;
+}
+
 /** Materiales del coche: compartidos para que el coche tenga pocas draw calls. */
 export function useCarMaterials(color = PAINT_COLOR) {
   return useMemo(
     () => ({
       // Pintura satinada de 4x4 clásica (menos "deportiva" que el barniz brillante).
-      paint: new MeshPhysicalMaterial({ color, roughness: 0.52, metalness: 0.08, clearcoat: 0.35, clearcoatRoughness: 0.4 }),
-      accent: new MeshPhysicalMaterial({ color: "#f4eee2", roughness: 0.5, clearcoat: 0.3 }),
+      paint: withMud(new MeshPhysicalMaterial({ color, roughness: 0.52, metalness: 0.08, clearcoat: 0.35, clearcoatRoughness: 0.4 })),
+      accent: withMud(new MeshPhysicalMaterial({ color: "#f4eee2", roughness: 0.5, clearcoat: 0.3 })),
       glass: new MeshPhysicalMaterial({ color: "#26384c", roughness: 0.08, metalness: 0.55, clearcoat: 1 }),
-      trim: new MeshStandardMaterial({ color: "#26232b", roughness: 0.8, metalness: 0.1 }),
-      steel: new MeshStandardMaterial({ color: "#4a4852", roughness: 0.45, metalness: 0.7 }),
+      trim: withMud(new MeshStandardMaterial({ color: "#26232b", roughness: 0.8, metalness: 0.1 })),
+      steel: withMud(new MeshStandardMaterial({ color: "#4a4852", roughness: 0.45, metalness: 0.7 })),
       chrome: new MeshStandardMaterial({ color: "#d4d7dd", roughness: 0.22, metalness: 0.9 }),
-      tire: new MeshStandardMaterial({ color: "#1c1b20", roughness: 0.95, flatShading: true }),
-      rim: new MeshStandardMaterial({ color: "#efe9dc", roughness: 0.45, metalness: 0.3 }),
-      red: new MeshStandardMaterial({ color: "#d42a2a", roughness: 0.5 }),
+      tire: withMud(new MeshStandardMaterial({ color: "#1c1b20", roughness: 0.95, flatShading: true })),
+      rim: withMud(new MeshStandardMaterial({ color: "#efe9dc", roughness: 0.45, metalness: 0.3 })),
+      red: withMud(new MeshStandardMaterial({ color: "#d42a2a", roughness: 0.5 })),
       // Direccionales: un material por lado (+X es la izquierda del conductor) para que parpadeen.
       blinkL: new MeshStandardMaterial({ color: "#ffb347", emissive: "#ff8a00", emissiveIntensity: 0.25, toneMapped: false }),
       blinkR: new MeshStandardMaterial({ color: "#ffb347", emissive: "#ff8a00", emissiveIntensity: 0.25, toneMapped: false }),

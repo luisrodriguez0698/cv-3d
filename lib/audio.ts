@@ -449,6 +449,57 @@ class GameAudio {
     spring.stop(now + 0.3);
   }
 
+  /** Aleteo de una bandada que despega (0..1 = cercanía). */
+  flutter(strength: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noise) return;
+    const now = ctx.currentTime;
+    const k = Math.min(1, Math.max(0.15, strength));
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.value = 900;
+    bp.Q.value = 0.7;
+    // Batir de alas: la ganancia sube y baja ~14 veces por segundo y se apaga.
+    const g = ctx.createGain();
+    g.gain.value = 0;
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 14;
+    const lg = ctx.createGain();
+    lg.gain.setValueAtTime(0.35 * k, now);
+    lg.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
+    lfo.connect(lg).connect(g.gain);
+    src.connect(bp).connect(g).connect(this.master);
+    src.start(now);
+    lfo.start(now);
+    src.stop(now + 1.2);
+    lfo.stop(now + 1.2);
+  }
+
+  /** Chapoteo: ruido filtrado con barrido descendente (0..1). */
+  splash(strength: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noise) return;
+    const now = ctx.currentTime;
+    const k = Math.min(1, Math.max(0.1, strength));
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.playbackRate.value = 0.7 + Math.random() * 0.3;
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.Q.value = 0.9;
+    bp.frequency.setValueAtTime(1800 + k * 1400, now);
+    bp.frequency.exponentialRampToValueAtTime(420, now + 0.35);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.55 * k, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.25 + k * 0.3);
+    src.connect(bp).connect(g).connect(this.master);
+    src.start(now);
+    src.stop(now + 0.7);
+  }
+
   /** Golpe: ruido + "thump" escalados por la fuerza (0..1). */
   impact(strength: number) {
     const ctx = this.ctx;

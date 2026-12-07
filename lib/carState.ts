@@ -32,6 +32,12 @@ export const carState = {
   /** Intensidad del temblor de cámara (decae sola). */
   shake: 0,
   /** Colocación directa (pruebas con ?debug). */
+  /** Sin daños (durante el recorrido guiado). */
+  noDamage: false,
+  /** Profundidad del agua bajo el coche (m, 0 = seco): frena y salpica. */
+  water: 0,
+  /** Barro en la carrocería (0 = limpio, 1 = cubierto). Se limpia con agua, lluvia o en el taller. */
+  dirt: 0,
   debugPlace: null as null | { position: [number, number, number]; yaw: number; roll?: number },
 };
 

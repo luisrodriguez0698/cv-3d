@@ -17,7 +17,7 @@ import * as worldLayout from "@/lib/world";
 import * as zonesLayout from "@/lib/zones";
 import * as terrain from "@/lib/terrain";
 import { ensureCanvasFont } from "@/lib/canvasTexture";
-import { recenterCamera } from "@/lib/cameraControl";
+import { cameraControl, recenterCamera } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
 import { cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleHazards, toggleLights, toggleRain } from "@/lib/vehicle";
 import { useProgress } from "@/store/useProgress";
@@ -25,6 +25,10 @@ import { TOKENS } from "@/lib/tokens";
 import { skidDebug } from "@/lib/fxState";
 import { interactableById } from "@/lib/zones";
 import { CompletionModal } from "@/components/ui/Progress";
+import { resetTourRequest } from "@/components/ui/Intro";
+import { useTour } from "@/store/useTour";
+import { useRally } from "@/store/useRally";
+import { wildlifeDebug } from "@/components/world/Wildlife";
 
 // El mundo 3D solo existe en el navegador (WebGL + WASM): sin SSR.
 const Experience = dynamic(() => import("./Experience"), { ssr: false });
@@ -42,12 +46,18 @@ export default function DriveClient() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    useGame.setState({ quality: detectQuality(), phase: "loading", openPanel: null, teleportTo: null, engineOn: true, engineReadyAt: 0, lightsOn: useGame.getState().timeOfDay === 2, hazards: false, underglow: useGame.getState().timeOfDay === 2 ? 1 : 0, demo: null, demoReturnPanel: null, raining: false });
+    const params = new URLSearchParams(window.location.search);
+    resetTourRequest();
+    useTour.getState().stop();
+    useRally.getState().cancel();
+    // La intro se omite en pruebas (?debug, salvo ?intro) o con ?nointro.
+    const skipIntro = params.has("nointro") || (params.has("debug") && !params.has("intro"));
+    useGame.setState({ intro: skipIntro ? "done" : "pending", quality: detectQuality(), phase: "loading", openPanel: null, photoMode: false, teleportTo: null, engineOn: true, engineReadyAt: 0, lightsOn: useGame.getState().timeOfDay === 2, hazards: false, underglow: useGame.getState().timeOfDay === 2 ? 1 : 0, demo: null, demoReturnPanel: null, raining: false });
     // La fuente de los carteles debe estar cargada antes de dibujar las texturas.
     void ensureCanvasFont().then(() => setReady(true));
     // Herramientas de prueba: /drive?debug expone el estado en window.__cv.
     if (new URLSearchParams(window.location.search).has("debug")) {
-      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug };
+      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl };
     }
   }, []);
 
@@ -63,6 +73,15 @@ export default function DriveClient() {
     if (code === "KeyN" && game.phase === "playing") cycleTimeOfDay();
     if (code === "KeyU" && game.phase === "playing") cycleUnderglow();
     if (code === "KeyT" && game.phase === "playing") toggleRain();
+    // Modo foto (P); Esc también sale.
+    if (code === "KeyP" && game.phase === "playing" && game.intro !== "playing") {
+      game.setPhotoMode(!game.photoMode);
+      return;
+    }
+    if (game.photoMode) {
+      if (code === "Escape") game.setPhotoMode(false);
+      return;
+    }
     if (game.openPanel === TUTORIAL_ID) {
       if (code === "KeyE" || code === "Escape" || code === "Enter") closeTutorial();
       return;
@@ -90,7 +109,8 @@ export default function DriveClient() {
         if (item) useProgress.getState().visitZone(item.zone);
       }
       // Al completar la misión, la pantalla final aparece cuando se cierra el panel actual.
-      if (s.openPanel === null && useProgress.getState().showCompletion) {
+      // (Durante el recorrido guiado se espera a que termine: lo abre useTour.stop.)
+      if (s.openPanel === null && useProgress.getState().showCompletion && !useTour.getState().active) {
         useProgress.getState().setShowCompletion(false);
         useGame.getState().setOpenPanel("completion");
       }

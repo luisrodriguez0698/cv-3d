@@ -3,7 +3,7 @@
  * Carreteras, plaza, zonas, rampas y objetos quedan planos (con transición suave).
  * La MISMA función alimenta la malla visual y la física (heightfield), así coinciden.
  */
-import { ISLAND_RADIUS, PLAZA_RADIUS, RADIAL_ROADS, RAMPS, RING_RADIUS, ROAD_WIDTH, ZONES, ZONE_PAD_RADIUS, PROP_SPOTS } from "@/lib/world";
+import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RAMPS, RING_RADIUS, ROAD_WIDTH, TRAIL, ZONES, ZONE_PAD_RADIUS, PROP_SPOTS, CREEK, creekDistance, trailDistance } from "@/lib/world";
 
 export const TERRAIN_SIZE = 380;
 export const TERRAIN_SEGMENTS = 150;
@@ -85,10 +85,67 @@ function reliefAt(x: number, z: number) {
   return (hills + ridge) * mask * shore;
 }
 
+/** Altura del mirador: la de la cima natural. */
+export const LOOKOUT_HEIGHT = reliefAt(LOOKOUT.position[0], LOOKOUT.position[1]);
+const TRAIL_BOX = (() => {
+  const xs = TRAIL.points.map((p) => p[0]);
+  const zs = TRAIL.points.map((p) => p[1]);
+  const m = TRAIL.width + 16;
+  return { x0: Math.min(...xs) - m, x1: Math.max(...xs) + m, z0: Math.min(...zs) - m, z1: Math.max(...zs) + m };
+})();
+
+/**
+ * Camino tallado en la montaña: la altura sigue una rampa uniforme (pendiente suave) desde
+ * la carretera hasta la cima, con taludes hacia el terreno natural. La cima queda plana (mirador).
+ */
+function carveTrail(x: number, z: number, h: number) {
+  if (x < TRAIL_BOX.x0 || x > TRAIL_BOX.x1 || z < TRAIL_BOX.z0 || z > TRAIL_BOX.z1) return h;
+  const { d, s, length } = trailDistance(x, z);
+  const half = TRAIL.width / 2;
+  if (d < half + 7) {
+    // Llega a la altura del mirador justo en el borde de la explanada.
+    const k = Math.min(1, s / (length - LOOKOUT.radius));
+    const target = LOOKOUT_HEIGHT * (k * k * (3 - 2 * k) * 0.35 + k * 0.65);
+    const w = 1 - smoothstep(half, half + 7, d);
+    h += (target - h) * w;
+  }
+  const ds = Math.hypot(x - LOOKOUT.position[0], z - LOOKOUT.position[1]);
+  if (ds < LOOKOUT.radius + 7) h += (LOOKOUT_HEIGHT - h) * (1 - smoothstep(LOOKOUT.radius, LOOKOUT.radius + 7, ds));
+  return h;
+}
+
+/** Profundidad del cauce y del agua bajo la orilla (m). */
+const CREEK_DEPTH = 1.3;
+const WATER_BELOW_BANK = 0.55;
+const CREEK_BOX = (() => {
+  const m = CREEK.bank + CREEK.pondRadius + 2;
+  const xs = CREEK.points.map((p) => p[0]);
+  const zs = CREEK.points.map((p) => p[1]);
+  return { x0: Math.min(...xs) - m, x1: Math.max(...xs) + m, z0: Math.min(...zs) - m, z1: Math.max(...zs) + m };
+})();
+
+/** Cauce del arroyo: baja el terreno respecto a la orilla (altura en el eje), con taludes suaves. */
+function carveCreek(x: number, z: number, h: number) {
+  if (x < CREEK_BOX.x0 || x > CREEK_BOX.x1 || z < CREEK_BOX.z0 || z > CREEK_BOX.z1) return h;
+  const { d, cx, cz } = creekDistance(x, z);
+  if (d >= CREEK.bank) return h;
+  const bank = reliefAt(cx, cz);
+  const w = 1 - smoothstep(CREEK.bed, CREEK.bank, d);
+  return h + (bank - CREEK_DEPTH - h) * w;
+}
+
+/** Altura del agua en (x, z) si el punto está sobre el arroyo o la laguna; null si no. */
+export function waterAt(x: number, z: number): number | null {
+  if (x < CREEK_BOX.x0 || x > CREEK_BOX.x1 || z < CREEK_BOX.z0 || z > CREEK_BOX.z1) return null;
+  const { d, cx, cz } = creekDistance(x, z);
+  if (d > CREEK.bed + 1.6) return null;
+  return reliefAt(cx, cz) - WATER_BELOW_BANK;
+}
+
 /** Altura final del terreno en (x, z). */
 export function heightAt(x: number, z: number) {
   const r = Math.hypot(x, z);
-  const relief = reliefAt(x, z);
+  const relief = carveCreek(x, z, carveTrail(x, z, reliefAt(x, z)));
   if (r < BEACH_START) return relief;
   const wobble = Math.sin(x * 0.07) * Math.cos(z * 0.06) * 0.6;
   return Math.max(-(r - BEACH_START) * 0.22 + wobble * Math.min(1, (r - BEACH_START) / 10), -7) + relief;

@@ -130,6 +130,8 @@ export default function TouchControls() {
   const isTouch = useIsTouch();
   const phase = useGame((s) => s.phase);
   const openPanel = useGame((s) => s.openPanel);
+  const intro = useGame((s) => s.intro);
+  const photoMode = useGame((s) => s.photoMode);
 
   // Soltar todo si los controles desaparecen (panel abierto, etc.).
   useEffect(() => {
@@ -141,7 +143,7 @@ export default function TouchControls() {
     }
   }, [openPanel]);
 
-  if (!isTouch || phase !== "playing" || openPanel) return null;
+  if (!isTouch || phase !== "playing" || openPanel || intro === "playing" || photoMode) return null;
 
   return (
     <div

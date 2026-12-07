@@ -82,6 +82,15 @@ export default function HomeHero() {
           </div>
           <div className="hero-cta">
           <Link
+            href="/drive?tour"
+            className="inline-flex items-center gap-3 rounded-2xl bg-sun px-6 py-4 font-display text-xl font-bold text-ink shadow-[0_8px_0_#c98a10] transition-transform hover:-translate-y-0.5 active:translate-y-1 active:shadow-[0_3px_0_#c98a10]"
+            title="La camioneta conduce sola por todo el CV"
+          >
+            ▶ Recorrido guiado <span className="text-sm font-semibold text-ink/70">2 min</span>
+          </Link>
+          </div>
+          <div className="hero-cta">
+          <Link
             href="/cv"
             className="inline-flex items-center gap-3 rounded-2xl border-2 border-cream/20 bg-white/5 px-8 py-4 font-display text-xl font-bold text-cream backdrop-blur transition-colors hover:border-cream/50 hover:bg-white/10"
           >
@@ -96,6 +105,17 @@ export default function HomeHero() {
             Laboratorio 🧪
           </Link>
           </div>
+          {profile.cvPdf && (
+            <div className="hero-cta">
+            <a
+              href={profile.cvPdf}
+              download
+              className="inline-flex items-center gap-2 rounded-2xl px-5 py-4 font-display text-xl font-bold text-cream/80 underline-offset-4 transition-colors hover:text-cream hover:underline"
+            >
+              📄 Descargar CV
+            </a>
+            </div>
+          )}
         </div>
 
         <ul className="mt-10 flex flex-wrap gap-2" aria-label="Tecnologías principales">

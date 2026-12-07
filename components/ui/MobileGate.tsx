@@ -57,6 +57,13 @@ export default function MobileGate() {
     return () => document.removeEventListener("fullscreenchange", onFs);
   }, []);
 
+  // ¿Tapa la pantalla de inicio el juego? (la intro de cámara espera a que se quite).
+  useEffect(() => {
+    const touch = window.matchMedia("(pointer: coarse)").matches;
+    const sa = window.matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches;
+    useGame.getState().setGateBlocking(touch && !started && !sa);
+  }, [started]);
+
   if (!isTouch || phase !== "playing") return null;
 
   const play = async () => {

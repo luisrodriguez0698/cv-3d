@@ -15,8 +15,16 @@ let toastId = 1;
 export type Quality = "low" | "medium" | "high";
 export type Phase = "loading" | "ready" | "playing";
 
+export type IntroState = "pending" | "playing" | "done";
+
 interface GameState {
   phase: Phase;
+  /** Intro de cámara tipo dron al empezar. */
+  intro: IntroState;
+  setIntro: (intro: IntroState) => void;
+  /** La pantalla "Jugar" del móvil está tapando el juego. */
+  gateBlocking: boolean;
+  setGateBlocking: (b: boolean) => void;
   quality: Quality;
   /** Zona en la que está el coche ahora (para el HUD). */
   currentZone: ZoneId | null;
@@ -25,7 +33,7 @@ interface GameState {
   /** Panel abierto: mientras no sea null el coche queda detenido. */
   openPanel: string | null;
   /** Petición pendiente de teletransporte (la consume el coche). */
-  teleportTo: ZoneId | "spawn" | null;
+  teleportTo: ZoneId | "spawn" | "rally" | null;
   upsideDown: boolean;
   health: number;
   destroyed: boolean;
@@ -40,6 +48,9 @@ interface GameState {
   /** Luces intermitentes de emergencia (las cuatro direccionales a la vez). */
   hazards: boolean;
   setHazards: (on: boolean) => void;
+  /** Modo foto: sin interfaz, coche quieto y cámara libre. */
+  photoMode: boolean;
+  setPhotoMode: (on: boolean) => void;
   /** Índice de color del underglow (0 = apagado). */
   underglow: number;
   timeOfDay: TimeOfDay;
@@ -54,7 +65,7 @@ interface GameState {
   setCurrentZone: (z: ZoneId | null) => void;
   setSpeed: (kmh: number) => void;
   setOpenPanel: (id: string | null) => void;
-  teleport: (to: ZoneId | "spawn") => void;
+  teleport: (to: ZoneId | "spawn" | "rally") => void;
   clearTeleport: () => void;
   setUpsideDown: (v: boolean) => void;
   setHealth: (health: number, destroyed: boolean) => void;
@@ -71,6 +82,10 @@ interface GameState {
 
 export const useGame = create<GameState>()((set) => ({
   phase: "loading",
+  intro: "pending",
+  setIntro: (intro) => set({ intro }),
+  gateBlocking: true,
+  setGateBlocking: (gateBlocking) => set({ gateBlocking }),
   quality: "high",
   currentZone: null,
   speedKmh: 0,
@@ -86,6 +101,8 @@ export const useGame = create<GameState>()((set) => ({
   lightsOn: false,
   hazards: false,
   setHazards: (hazards) => set({ hazards }),
+  photoMode: false,
+  setPhotoMode: (photoMode) => set({ photoMode, ...(photoMode ? { openPanel: null } : {}) }),
   underglow: 0,
   timeOfDay: 1,
   raining: false,

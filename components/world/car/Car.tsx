@@ -14,7 +14,7 @@ import { AdditiveBlending, BufferAttribute, Color, CylinderGeometry, Curve, Eule
 import { glowTexture } from "@/lib/canvasTexture";
 import { envState } from "@/lib/environment";
 import { UNDERGLOW_COLORS } from "@/lib/vehicle";
-import { CABIN_Z, CarBody, WHEEL_Z, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, useCarMaterials, type DentRefs, type PartName, type PartRefs, type Region } from "./CarModel";
+import { CABIN_Z, CarBody, WHEEL_Z, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, mudUniforms, useCarMaterials, type DentRefs, type PartName, type PartRefs, type Region } from "./CarModel";
 import { emitParticles } from "../fx/Particles";
 import { explode } from "../fx/explode";
 import { externalHit } from "@/lib/fxState";
@@ -25,7 +25,9 @@ import { carState, MAX_HEALTH } from "@/lib/carState";
 import { input, sampleInput } from "@/lib/input";
 import { useGame } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
-import { SPAWN, ZONES, ZONE_PAD_RADIUS, spawnForZone } from "@/lib/world";
+import { RALLY, SPAWN, ZONES, ZONE_PAD_RADIUS, isOnRoad, spawnForZone } from "@/lib/world";
+import { heightAt, waterAt } from "@/lib/terrain";
+import { useRally } from "@/store/useRally";
 
 type VehicleController = ReturnType<ReturnType<typeof useRapier>["world"]["createVehicleController"]>;
 
@@ -55,7 +57,9 @@ const TUNING = {
   driftFrictionSlip: 1.5,
   driftSideStiffness: 0.55,
   downforce: 0.25,
-  airControl: 2.2,
+  /** Acrobacias en el aire (rad/s): 360° en ≈1.1 s, mortal en ≈1.6 s. */
+  airSpinRate: 5.6,
+  airFlipRate: 4.0,
   /** Barra estabilizadora: corrige el balanceo (ángulo y velocidad) para que no vuelque. */
   antiRollAngle: 260,
   antiRollDamping: 40,
@@ -135,6 +139,7 @@ const _qInv = new Quaternion();
 const _up = new Vector3();
 const _fwd = new Vector3();
 const _right = new Vector3();
+const _axis = new Vector3();
 const _dv = new Vector3();
 const _p = new Vector3();
 const _p2 = new Vector3();
@@ -208,6 +213,7 @@ export default function Car() {
   const controller = useRef<VehicleController | null>(null);
   const steer = useRef(0);
   const upsideTimer = useRef(0);
+  const airTime = useRef(0);
   const hudTick = useRef(0);
   const spots = useRef<(SpotLight | null)[]>([]);
   const tailLights = useRef<(PointLight | null)[]>([]);
@@ -265,6 +271,7 @@ export default function Car() {
 
   const repair = () => {
     const d = damage.current;
+    carState.dirt = 0; // el taller también lava la camioneta
     for (const mesh of dents) restoreMesh(mesh);
     for (const name of Object.keys(PARTS) as PartName[]) {
       const p = parts[name];
@@ -400,7 +407,7 @@ export default function Car() {
     const d = damage.current;
 
     const inp = sampleInput();
-    const frozen = useGame.getState().openPanel !== null;
+    const frozen = useGame.getState().openPanel !== null || useGame.getState().intro === "playing" || useRally.getState().stage === "countdown" || useGame.getState().photoMode;
     const dead = carState.destroyed;
 
     const speed = c.currentVehicleSpeed();
@@ -447,6 +454,19 @@ export default function Car() {
     // Las ruedas solo apoyan en suelo y objetos fijos: los ladrillos y piezas sueltas no levantan el coche.
     c.updateVehicle(dt, rapier.QueryFilterFlags.EXCLUDE_DYNAMIC);
 
+    // Arroyo: el agua frena (más cuanto más hondo) y lava el barro.
+    {
+      const t = b.translation();
+      const wy = waterAt(t.x, t.z);
+      const depth = wy === null ? 0 : Math.max(0, Math.min(1, wy - heightAt(t.x, t.z)));
+      carState.water = depth > 0 && t.y < (wy ?? 0) + 1.6 ? depth : 0;
+      if (carState.water > 0) {
+        const v = b.linvel();
+        const k = TUNING.chassisMass * carState.water * 1.1 * dt;
+        b.applyImpulse({ x: -v.x * k, y: 0, z: -v.z * k }, true);
+      }
+    }
+
     // Asistencias arcade.
     const rot = b.rotation();
     _q.set(rot.x, rot.y, rot.z, rot.w);
@@ -467,14 +487,33 @@ export default function Car() {
         b.applyTorqueImpulse({ x: 0, y: inp.steer * 9 * dt * Math.sign(speed), z: 0 }, true);
       }
     } else if (!frozen && !dead) {
-      _fwd.set(1, 0, 0).applyQuaternion(_q);
-      const k = TUNING.airControl * TUNING.chassisMass * dt * 0.05;
-      b.applyTorqueImpulse({ x: _fwd.x * inp.throttle * k, y: inp.steer * k, z: _fwd.z * inp.throttle * k }, true);
+      // Control en el aire (arcade): se fija una velocidad angular objetivo por eje local.
+      // A/D solo corrige suave; con Espacio (freno de mano / botón derrape) se hacen acrobacias:
+      // Espacio + A/D = giro, Espacio + W/S = mortal. Se activa tras un instante en el aire
+      // para que los baches no hagan girar el coche.
+      airTime.current += dt;
+      if (airTime.current > 0.18) {
+        const av = b.angvel();
+        const trick = handbrake;
+        const ramp = Math.min(1, (airTime.current - 0.18) * 4);
+        const gain = Math.min(1, dt * 7) * ramp;
+        const axis = (lx: number, ly: number, lz: number, inertia: number, input: number, rate: number) => {
+          if (Math.abs(input) < 0.05) return;
+          _axis.set(lx, ly, lz).applyQuaternion(_q);
+          const cur = av.x * _axis.x + av.y * _axis.y + av.z * _axis.z;
+          const imp = inertia * (input * rate - cur) * gain;
+          b.applyTorqueImpulse({ x: _axis.x * imp, y: _axis.y * imp, z: _axis.z * imp }, true);
+        };
+        axis(0, 1, 0, 200, inp.steer, trick ? TUNING.airSpinRate : 1.2);
+        if (trick) axis(1, 0, 0, 180, inp.throttle, TUNING.airFlipRate);
+      }
     }
+    if (grounded >= 2) airTime.current = 0;
 
     carState.grounded = grounded >= 2;
     carState.drifting = grounded >= 2 && handbrake && !frozen && !dead && Math.abs(speed) > 6;
-    carState.braking = brake >= TUNING.brakeForce;
+    // (En modo foto el coche está frenado, pero sin luces de freno que tiñan la foto.)
+    carState.braking = brake >= TUNING.brakeForce && !useGame.getState().photoMode;
     carState.speed = speed;
   });
 
@@ -508,7 +547,13 @@ export default function Car() {
 
     // Teletransporte desde el menú (incluye pasar por el taller).
     if (game.teleportTo) {
-      const t = game.teleportTo === "spawn" ? SPAWN : spawnForZone(game.teleportTo);
+      const [rx, rz] = RALLY.start.position;
+      const t =
+        game.teleportTo === "spawn"
+          ? SPAWN
+          : game.teleportTo === "rally"
+            ? { position: [rx, heightAt(rx, rz) + 1.6, rz] as [number, number, number], yaw: RALLY.start.yaw }
+            : spawnForZone(game.teleportTo);
       placeCar(t.position, t.yaw);
       repair();
       recenterCamera();
@@ -524,7 +569,7 @@ export default function Car() {
         .applyQuaternion(new Quaternion(r0.x, r0.y, r0.z, r0.w).invert());
       toward.y = 0;
       if (toward.lengthSq() < 1e-4) toward.set(0, 0, 1);
-      applyImpact(toward.normalize(), amount);
+      if (!carState.noDamage) applyImpact(toward.normalize(), amount);
       // El empuje de la explosión no debe contar además como choque.
       d.skip = 2;
     }
@@ -537,6 +582,7 @@ export default function Car() {
       const mag = Math.hypot(dv.x, dv.z) + Math.abs(dv.y) * 0.35;
       let amount = (mag - DAMAGE.threshold) * DAMAGE.perMs;
       if (carState.smashed) amount *= 0.35;
+      if (carState.noDamage) amount = 0;
       if (performance.now() < carState.softHitUntil) amount *= 0.15;
       carState.smashed = false;
       // Dirección hacia el obstáculo = opuesta al cambio de velocidad, en espacio del coche.
@@ -621,6 +667,20 @@ export default function Car() {
     g.getWorldQuaternion(carState.quaternion);
     _fwd.set(0, 0, 1).applyQuaternion(carState.quaternion);
     carState.yaw = Math.atan2(_fwd.x, _fwd.z);
+
+    // Barro: se acumula en tierra y pasto, se lava en el arroyo y con la lluvia.
+    {
+      const fdt = Math.min(delta, 0.1);
+      const v = Math.abs(carState.speed);
+      const p = carState.position;
+      let dirt = carState.dirt;
+      if (carState.water > 0.05) dirt -= fdt * (0.12 + v * 0.03);
+      else if (carState.grounded && v > 2.5 && !isOnRoad(p.x, p.z)) dirt += fdt * 0.0025 * Math.min(v, 22) * (envState.rain > 0.3 ? 2 : 1);
+      dirt -= fdt * 0.025 * envState.rain;
+      carState.dirt = Math.min(1, Math.max(0, dirt));
+      mudUniforms.uDirt.value = carState.dirt;
+      mudUniforms.uCarInv.value.copy(g.matrixWorld).invert();
+    }
     const lv = b.linvel();
     carState.velocity.set(lv.x, lv.y, lv.z);
     // Deslizamiento lateral = velocidad proyectada sobre el eje derecho del coche.

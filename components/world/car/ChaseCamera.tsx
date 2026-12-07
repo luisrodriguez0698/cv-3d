@@ -4,13 +4,17 @@ import { useEffect, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { PerspectiveCamera, Vector3 } from "three";
 import { carState } from "@/lib/carState";
-import { CAMERA_LIMITS, cameraControl } from "@/lib/cameraControl";
+import { CAMERA_LIMITS, INTRO_DURATION, PHOTO_LIMITS, cameraControl, photo } from "@/lib/cameraControl";
 import { useGame } from "@/store/useGame";
 import { heightAt } from "@/lib/terrain";
 
 const _desired = new Vector3();
 const _look = new Vector3();
 const _lookCurrent = new Vector3();
+const _center = new Vector3();
+
+const smooth = (t: number) => t * t * (3 - 2 * t);
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 /** Elevación base de la cámara de persecución (≈ altura 3.1 a 7.2 m). */
 const BASE_PITCH = Math.atan2(3.5, 7.8);
@@ -25,6 +29,8 @@ function lerpAngle(a: number, b: number, t: number) {
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+/** Límites de la cámara: más amplios en el modo foto. */
+const limits = () => (useGame.getState().photoMode ? PHOTO_LIMITS : CAMERA_LIMITS);
 
 /** Arrastrar (ratón o dedo) para orbitar y rueda para acercar/alejar, sobre el lienzo 3D. */
 function useOrbitInput() {
@@ -63,12 +69,13 @@ function useOrbitInput() {
         // Pellizco en móvil: zoom.
         const [a, b] = [...pointers.values()];
         const d = Math.hypot(a!.x - b!.x, a!.y - b!.y);
-        if (pinchStart > 0) cameraControl.zoom = clamp((zoomStart * pinchStart) / d, CAMERA_LIMITS.zoomMin, CAMERA_LIMITS.zoomMax);
+        const L = limits();
+        if (pinchStart > 0) cameraControl.zoom = clamp((zoomStart * pinchStart) / d, L.zoomMin, L.zoomMax);
         return;
       }
       const k = e.pointerType === "mouse" ? 0.006 : 0.009;
       cameraControl.yawOffset = wrap(cameraControl.yawOffset - dx * k);
-      cameraControl.pitchOffset = clamp(cameraControl.pitchOffset + dy * k * 0.8, CAMERA_LIMITS.pitchMin, CAMERA_LIMITS.pitchMax);
+      cameraControl.pitchOffset = clamp(cameraControl.pitchOffset + dy * k * 0.8, limits().pitchMin, limits().pitchMax);
     };
 
     const up = (e: PointerEvent) => {
@@ -84,7 +91,7 @@ function useOrbitInput() {
     const wheel = (e: WheelEvent) => {
       if (blocked()) return;
       e.preventDefault();
-      cameraControl.zoom = clamp(cameraControl.zoom * Math.exp(e.deltaY * 0.0012), CAMERA_LIMITS.zoomMin, CAMERA_LIMITS.zoomMax);
+      cameraControl.zoom = clamp(cameraControl.zoom * Math.exp(e.deltaY * 0.0012), limits().zoomMin, limits().zoomMax);
     };
 
     el.style.cursor = "grab";
@@ -121,6 +128,35 @@ export default function ChaseCamera() {
     const speedK = Math.min(speed / 30, 1);
     const cc = cameraControl;
 
+    // ── Intro tipo dron: vuelo en espiral desde lo alto de la isla hasta detrás de la camioneta ──
+    const game = useGame.getState();
+    if (game.intro === "playing") {
+      cc.introT = Math.min(1, cc.introT + Math.min(rawDelta, 1 / 20) / INTRO_DURATION);
+      const t = cc.introT;
+      const u = smooth(t);
+      yaw.current = carState.yaw;
+      const horizEnd = Math.cos(BASE_PITCH) * BASE_DIST;
+      const heightEnd = Math.sin(BASE_PITCH) * BASE_DIST;
+      // Ángulo final = detrás del coche; se llega girando ~140° alrededor de la isla.
+      const endAngle = Math.atan2(-Math.cos(carState.yaw), -Math.sin(carState.yaw));
+      const angle = endAngle - (1 - u) * 2.4;
+      const radius = lerp(170, horizEnd, u);
+      _center.set(0, 0, 0).lerp(p, smooth(Math.min(1, t / 0.8)));
+      _desired.set(_center.x + Math.cos(angle) * radius, p.y + lerp(95, heightEnd, Math.pow(u, 0.85)), _center.z + Math.sin(angle) * radius);
+      _desired.y = Math.max(_desired.y, heightAt(_desired.x, _desired.z) + 2);
+      _look.set(0, 4, 0).lerp(_lookCurrent.set(p.x, p.y + 1.3, p.z), smooth(Math.min(1, Math.max(0, (t - 0.1) / 0.8))));
+      camera.position.copy(_desired);
+      camera.lookAt(_look);
+      _lookCurrent.copy(_look);
+      initialized.current = true;
+      if (camera.fov !== 55) {
+        camera.fov = 55;
+        camera.updateProjectionMatrix();
+      }
+      if (t >= 1) game.setIntro("done");
+      return;
+    }
+
     // Rumbo base: detrás del coche, con algo de retraso (más en el aire o derrapando).
     if (yaw.current === null) yaw.current = carState.yaw;
     const follow = carState.grounded ? (carState.drifting ? 2.2 : 3.5) : 1.2;
@@ -134,7 +170,7 @@ export default function ChaseCamera() {
       cc.pitchOffset = 0;
       cc.zoom = 1;
       cc.recenterNow = false;
-    } else if (!cc.dragging && driving && idle > CAMERA_LIMITS.recenterDelay) {
+    } else if (!cc.dragging && driving && idle > CAMERA_LIMITS.recenterDelay && !game.photoMode) {
       const k = 1 - Math.exp(-(1.2 + speedK * 2.5) * dt);
       cc.yawOffset = wrap(cc.yawOffset) * (1 - k);
       cc.pitchOffset *= 1 - k;
@@ -142,7 +178,7 @@ export default function ChaseCamera() {
 
     // Posición orbital alrededor del coche.
     const camYaw = yaw.current + cc.yawOffset;
-    const pitch = clamp(BASE_PITCH + cc.pitchOffset, 0.05, 1.25);
+    const pitch = clamp(BASE_PITCH + cc.pitchOffset, game.photoMode ? -0.25 : 0.05, game.photoMode ? 1.5 : 1.25);
     const dist = (BASE_DIST + speedK * 2.9) * cc.zoom;
     const horiz = Math.cos(pitch) * dist;
     _desired.set(p.x - Math.sin(camYaw) * horiz, p.y + Math.sin(pitch) * dist, p.z - Math.cos(camYaw) * horiz);
@@ -172,7 +208,7 @@ export default function ChaseCamera() {
       carState.shake *= Math.exp(-5 * dt);
     }
 
-    const fov = 55 + speedK * 13;
+    const fov = game.photoMode ? photo.fov : 55 + speedK * 13;
     if (Math.abs(camera.fov - fov) > 0.05) {
       camera.fov += (fov - camera.fov) * (1 - Math.exp(-4 * dt));
       camera.updateProjectionMatrix();

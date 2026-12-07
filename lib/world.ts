@@ -97,6 +97,128 @@ const roadYaw = (zoneIdx: number) => {
   return Math.atan2(road.to[0] - road.from[0], road.to[1] - road.from[1]);
 };
 
+// ── Camino de tierra al mirador ─────────────────────────────────
+
+const polarDeg = (deg: number, r: number): [number, number] => {
+  const a = (deg * Math.PI) / 180;
+  return [Math.cos(a) * r, Math.sin(a) * r];
+};
+
+/**
+ * Brecha de terracería que sale de la carretera circular y sube a la cima entre
+ * Proyectos y Experiencia (≈ 28 m). Dos tramos para que la pendiente sea suave (~17°).
+ */
+/** Polilínea con la curva de herradura redondeada (Bézier) para poder tomarla en 4x4. */
+function roundedTrail(a: [number, number], m: [number, number], b: [number, number], cut: number): [number, number][] {
+  const l1 = Math.hypot(m[0] - a[0], m[1] - a[1]);
+  const l2 = Math.hypot(b[0] - m[0], b[1] - m[1]);
+  const p1: [number, number] = [m[0] - ((m[0] - a[0]) / l1) * cut, m[1] - ((m[1] - a[1]) / l1) * cut];
+  const p2: [number, number] = [m[0] + ((b[0] - m[0]) / l2) * cut, m[1] + ((b[1] - m[1]) / l2) * cut];
+  const out: [number, number][] = [a, p1];
+  for (let i = 1; i < 8; i++) {
+    const t = i / 8;
+    const u = 1 - t;
+    out.push([u * u * p1[0] + 2 * u * t * m[0] + t * t * p2[0], u * u * p1[1] + 2 * u * t * m[1] + t * t * p2[1]]);
+  }
+  out.push(p2, b);
+  return out;
+}
+
+export const TRAIL = {
+  points: roundedTrail(polarDeg(-70, RING_RADIUS + 4.5), polarDeg(-38, 121), polarDeg(-52, 132), 13),
+  width: 6.5,
+};
+/** Mirador en la cima (final del camino). */
+export const LOOKOUT = { position: TRAIL.points[TRAIL.points.length - 1]!, radius: 8 };
+
+/** Distancia al eje del camino y recorrido acumulado (m) en el punto más cercano. */
+export function trailDistance(x: number, z: number): { d: number; s: number; length: number } {
+  let best = Infinity;
+  let bestS = 0;
+  let acc = 0;
+  for (let i = 1; i < TRAIL.points.length; i++) {
+    const [ax, az] = TRAIL.points[i - 1]!;
+    const [bx, bz] = TRAIL.points[i]!;
+    const abx = bx - ax;
+    const abz = bz - az;
+    const len = Math.hypot(abx, abz);
+    const t = Math.max(0, Math.min(1, ((x - ax) * abx + (z - az) * abz) / (len * len)));
+    const d = Math.hypot(x - (ax + abx * t), z - (az + abz * t));
+    if (d < best) {
+      best = d;
+      bestS = acc + t * len;
+    }
+    acc += len;
+  }
+  return { d: best, s: bestS, length: acc };
+}
+
+// ── Arroyo con vado ─────────────────────────────────────────────
+
+/**
+ * Arroyo poco profundo que nace junto a la carretera circular (sur) y baja hasta una laguna
+ * cerca de la plaza, sin cruzar carreteras. Se puede vadear en 4x4 (≈ 0.7 m de agua).
+ */
+export const CREEK = {
+  points: [polarDeg(68, 80), polarDeg(80, 70), polarDeg(72, 56), polarDeg(86, 44), polarDeg(80, 33)] as [number, number][],
+  /** Laguna al final (centro = último punto). */
+  pondRadius: 7,
+  /** Media anchura del cauce y hasta dónde llegan los taludes (m). */
+  bed: 3,
+  bank: 8,
+};
+
+/** Distancia al eje del arroyo (incluida la laguna, que cuenta como cauce más ancho). */
+export function creekDistance(x: number, z: number): { d: number; cx: number; cz: number } {
+  let best = Infinity;
+  let cx = 0;
+  let cz = 0;
+  for (let i = 1; i < CREEK.points.length; i++) {
+    const [ax, az] = CREEK.points[i - 1]!;
+    const [bx, bz] = CREEK.points[i]!;
+    const abx = bx - ax;
+    const abz = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * abx + (z - az) * abz) / (abx * abx + abz * abz)));
+    const px = ax + abx * t;
+    const pz = az + abz * t;
+    const d = Math.hypot(x - px, z - pz);
+    if (d < best) {
+      best = d;
+      cx = px;
+      cz = pz;
+    }
+  }
+  const pond = CREEK.points[CREEK.points.length - 1]!;
+  const dp = Math.hypot(x - pond[0], z - pond[1]) - (CREEK.pondRadius - CREEK.bed);
+  if (dp < best) return { d: Math.max(0, dp), cx: pond[0], cz: pond[1] };
+  return { d: best, cx, cz };
+}
+
+// ── Rally contrarreloj ──────────────────────────────────────────
+
+/**
+ * Salida en la carretera de Proyectos (hacia el norte, salta la rampa), vuelta a la isla
+ * campo a través y por la circular, y meta arriba en el mirador.
+ * Los puntos evitan muros, barriles explosivos y zonas para no acabar la carrera de un golpe.
+ */
+export const RALLY = {
+  start: { position: [0, -24] as [number, number], yaw: Math.PI },
+  checkpoints: [
+    [0, -66], // tras la rampa
+    polarDeg(-55, RING_RADIUS), // circular
+    [75, -10], // campo a través
+    polarDeg(76, 63), // el vado del arroyo
+    polarDeg(80, RING_RADIUS), // circular (sur)
+    [-50, 52], // campo a través
+    polarDeg(205, RING_RADIUS), // circular (oeste)
+    polarDeg(-118, RING_RADIUS), // circular, por la entrada del Laboratorio
+    TRAIL.points[0]!, // pie del camino de tierra
+    LOOKOUT.position, // meta: el mirador
+  ] as [number, number][],
+  /** Radio (m) para dar por pasado un punto de control. */
+  radius: 9,
+};
+
 /** Muros de ladrillos atravesando carreteras (para estrellarse contra ellos). */
 export const BRICK_WALLS: { position: [number, number]; yaw: number; cols: number; rows: number }[] = [
   { position: along(1, 52), yaw: roadYaw(1), cols: 9, rows: 5 }, // camino a Experiencia
@@ -214,6 +336,11 @@ export function isFreeSpot(x: number, z: number, margin = 0): boolean {
   for (const zone of ZONES) if (Math.hypot(x - zone.position[0], z - zone.position[1]) < ZONE_PAD_RADIUS + 4 + margin) return false;
   for (const ramp of RAMPS) if (Math.hypot(x - ramp.position[0], z - ramp.position[1]) < 10 + margin) return false;
   for (const p of PROP_SPOTS) if (Math.hypot(x - p[0], z - p[1]) < 8 + margin) return false;
+  if (trailDistance(x, z).d < TRAIL.width / 2 + 3 + margin) return false;
+  if (Math.hypot(x - LOOKOUT.position[0], z - LOOKOUT.position[1]) < LOOKOUT.radius + 4 + margin) return false;
+  if (creekDistance(x, z).d < CREEK.bank + 2 + margin) return false;
+  // Sin árboles en los arcos del rally.
+  for (const c of RALLY.checkpoints) if (Math.hypot(x - c[0], z - c[1]) < 10 + margin) return false;
   return true;
 }
 

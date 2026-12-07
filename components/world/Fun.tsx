@@ -16,6 +16,7 @@ import {
   MeshBasicMaterial,
   Object3D,
   PlaneGeometry,
+  Quaternion,
   ShaderMaterial,
   DoubleSide,
   Shape,
@@ -26,13 +27,19 @@ import { carState } from "@/lib/carState";
 import { envState } from "@/lib/environment";
 import { heightAt } from "@/lib/terrain";
 import { TOKENS } from "@/lib/tokens";
-import { isOnRoad, zoneById } from "@/lib/world";
+import { LOOKOUT, RALLY, TRAIL, isOnRoad, zoneById, type ZoneId } from "@/lib/world";
+import { LOOKOUT_HEIGHT } from "@/lib/terrain";
+import { cameraControl } from "@/lib/cameraControl";
 import { computeRoute, densify, routeState } from "@/lib/route";
 import { gameAudio } from "@/lib/audio";
 import { useGame, type Quality } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
 import { MISSION, useProgress } from "@/store/useProgress";
-import { useStunt } from "@/store/useStunt";
+import { detectTricks, useStunt } from "@/store/useStunt";
+import { tourZone } from "@/store/useTour";
+import TourDriver from "./Tour";
+import Rally from "./Rally";
+import { rallyTarget, useRally } from "@/store/useRally";
 import { emitParticles } from "./fx/Particles";
 import { skidDebug } from "@/lib/fxState";
 import { FONT } from "./Props";
@@ -41,9 +48,49 @@ import { FONT } from "./Props";
 
 /** Siguiente zona de la misión (o null si ya terminó / está oculta). */
 export function missionTarget() {
+  const t = tourZone();
+  if (t) return t;
   const p = useProgress.getState();
   if (p.missionDismissed) return null;
   return MISSION.find((m) => !p.visited.includes(m.zone)) ?? null;
+}
+
+const RALLY_COLOR = "#ffb020";
+const GPS_COLOR = "#3fa9ff";
+
+interface NavTarget {
+  x: number;
+  z: number;
+  color: string;
+  /** Zona de destino (por carretera) o null si es un punto de control del rally. */
+  zone: ZoneId | null;
+  /** Rally: puntos a seguir en línea recta (campo a través). */
+  direct: [number, number][] | null;
+}
+
+/** A dónde apuntan la flecha y el GPS: punto de control del rally o siguiente zona de la misión. */
+function navTarget(): NavTarget | null {
+  const r = rallyTarget();
+  if (r) {
+    const cps = RALLY.checkpoints;
+    const last = cps.length - 1;
+    let direct: [number, number][];
+    if (r.index === last) {
+      // Subida al mirador: seguir el camino de tierra desde el tramo más cercano.
+      const p = carState.position;
+      let best = 0;
+      TRAIL.points.forEach((q, i) => {
+        if (Math.hypot(q[0] - p.x, q[1] - p.z) < Math.hypot(TRAIL.points[best]![0] - p.x, TRAIL.points[best]![1] - p.z)) best = i;
+      });
+      direct = TRAIL.points.slice(Math.min(best + 1, TRAIL.points.length - 1));
+    } else if (r.index === last - 1) direct = [...TRAIL.points];
+    else direct = [r.position, cps[r.index + 1]!];
+    return { x: r.position[0], z: r.position[1], color: RALLY_COLOR, zone: null, direct };
+  }
+  const t = missionTarget();
+  if (!t) return null;
+  const zone = zoneById(t.zone);
+  return { x: zone.position[0], z: zone.position[1], color: zone.color, zone: t.zone, direct: null };
 }
 
 function MissionArrow() {
@@ -65,18 +112,19 @@ function MissionArrow() {
   useFrame((state) => {
     const g = group.current;
     if (!g) return;
-    const target = missionTarget();
+    const target = navTarget();
     const game = useGame.getState();
-    const visible = !!target && game.currentZone !== target.zone && !carState.destroyed && game.phase === "playing";
+    const visible = !!target && (target.zone === null || game.currentZone !== target.zone) && !carState.destroyed && game.phase === "playing";
     g.visible = visible;
     if (!visible || !target) return;
-    const zone = zoneById(target.zone);
     const p = carState.position;
     const t = state.clock.elapsedTime;
     // Por encima de la carga del techo.
     g.position.set(p.x, p.y + 2.75 + Math.sin(t * 3) * 0.08, p.z);
-    g.rotation.y = Math.atan2(zone.position[0] - p.x, zone.position[1] - p.z);
-    mat.color.set(zone.color);
+    // En la subida al mirador apunta al siguiente tramo del camino.
+    const aim = target.direct?.[0] ?? [target.x, target.z];
+    g.rotation.y = Math.atan2(aim[0] - p.x, aim[1] - p.z);
+    mat.color.set(target.color);
     if (arrow.current) arrow.current.position.z = 0.4 + Math.sin(t * 5) * 0.15;
   });
 
@@ -164,20 +212,22 @@ function GpsRoute() {
     const m = mesh.current;
     if (!m) return;
     mat.uniforms.uTime!.value = state.clock.elapsedTime;
-    const target = missionTarget();
+    const target = navTarget();
     const game = useGame.getState();
     const p = carState.position;
-    const zone = target ? zoneById(target.zone) : null;
-    const near = zone ? Math.hypot(zone.position[0] - p.x, zone.position[1] - p.z) < 30 : true;
-    const active = !!zone && !near && game.currentZone !== target?.zone && !carState.destroyed && game.phase === "playing";
+    const near = !target ? true : target.direct ? false : Math.hypot(target.x - p.x, target.z - p.z) < 30;
+    const active = !!target && !near && (target.zone === null || game.currentZone !== target.zone) && !carState.destroyed && game.phase === "playing";
     m.visible = active;
     routeState.active = active;
-    if (!active || !zone) return;
+    if (!active || !target) return;
     // Recalcular unas 4 veces por segundo.
     acc.current += rawDt;
     if (acc.current < 0.25) return;
     acc.current = 0;
-    const pts = densify(computeRoute(p.x, p.z, zone), ROUTE_STEP, (ROUTE_MAX_PTS - 1) * ROUTE_STEP);
+    mat.uniforms.uColor!.value.set(target.direct ? RALLY_COLOR : GPS_COLOR);
+    routeState.color = target.direct ? RALLY_COLOR : GPS_COLOR;
+    const path: [number, number][] = target.direct ? [[p.x, p.z], ...target.direct] : computeRoute(p.x, p.z, zoneById(target.zone!));
+    const pts = densify(path, ROUTE_STEP, (ROUTE_MAX_PTS - 1) * ROUTE_STEP);
     routeState.points = pts;
     const pos = geo.getAttribute("position") as BufferAttribute;
     const dist = geo.getAttribute("aDist") as BufferAttribute;
@@ -464,11 +514,17 @@ function Rain() {
 
 // ── Detector de logros ──────────────────────────────────────────
 
+const _dq = new Quaternion();
+const _upV = new Vector3();
+
 function AchievementWatcher() {
   const drift = useRef(0);
   const air = useRef(0);
   const flight = useRef(0);
+  const atLookout = useRef(false);
   const fallSpeed = useRef(0);
+  // Rotación acumulada en el aire (radianes, ejes locales): X = mortal, Y = giro, Z = tonel.
+  const airRot = useRef({ x: 0, y: 0, z: 0, prev: new Quaternion(), has: false });
   const wasDestroyed = useRef(false);
   const poll = useRef(0);
 
@@ -492,6 +548,22 @@ function AchievementWatcher() {
     if (!carState.grounded && !carState.destroyed && above > 0.9) {
       if (!flight.current) flight.current = performance.now();
       fallSpeed.current = Math.max(fallSpeed.current, -carState.velocity.y);
+      // Delta de rotación de este frame en ejes del coche → vector de rotación.
+      const r = airRot.current;
+      if (r.has) {
+        _dq.copy(r.prev).invert().multiply(carState.quaternion);
+        if (_dq.w < 0) _dq.set(-_dq.x, -_dq.y, -_dq.z, -_dq.w);
+        const half = Math.acos(Math.min(1, _dq.w));
+        const s = Math.sin(half);
+        if (s > 1e-5) {
+          const k = (2 * half) / s;
+          r.x += _dq.x * k;
+          r.y += _dq.y * k;
+          r.z += _dq.z * k;
+        }
+      }
+      r.prev.copy(carState.quaternion);
+      r.has = true;
     } else if (carState.grounded) {
       const t = flight.current ? (performance.now() - flight.current) / 1000 : 0;
       if (t > 0.35) {
@@ -501,9 +573,19 @@ function AchievementWatcher() {
           emitParticles({ kind: "smoke", position: { x: w.x, y: w.y - 0.35, z: w.z }, count: 7, spread: 0.6, velocity: { x: 0, y: 1.4, z: 0 }, speedJitter: 2.2, size: [0.35, 0.6], life: [0.6, 1.1], grow: 2.6, color: "#c4ad84" });
         }
       }
-      if (t > 0.7) useStunt.getState().jump(t);
+      // Acrobacias: solo cuentan si cae sobre las ruedas.
+      const r = airRot.current;
+      const upright = _upV.set(0, 1, 0).applyQuaternion(carState.quaternion).y > 0.6;
+      const tricks = t > 0.35 && upright ? detectTricks((r.y * 180) / Math.PI, (r.x * 180) / Math.PI, (r.z * 180) / Math.PI) : [];
+      if (tricks.length) {
+        useStunt.getState().jump(t, tricks);
+        if (tricks.some((k) => k.points >= 540)) pr.unlock("acrobat");
+        gameAudio.chime(4);
+      } else if (t > 0.7) useStunt.getState().jump(t);
       flight.current = 0;
       fallSpeed.current = 0;
+      r.x = r.y = r.z = 0;
+      r.has = false;
     }
 
     if (carState.destroyed) wasDestroyed.current = true;
@@ -511,6 +593,19 @@ function AchievementWatcher() {
       wasDestroyed.current = false;
       pr.unlock("phoenix");
     }
+
+    // Mirador: aviso, logro y cámara panorámica al llegar a la cima.
+    const onTop = Math.hypot(p.x - LOOKOUT.position[0], p.z - LOOKOUT.position[1]) < LOOKOUT.radius + 1 && p.y > LOOKOUT_HEIGHT - 2 && !carState.destroyed;
+    if (onTop && !atLookout.current) {
+      // (En el rally, la meta ya muestra su propio resultado.)
+      if (useRally.getState().stage === "idle") useStunt.getState().banner({ title: "🏔️ ¡Llegaste al mirador!", subtitle: `${Math.round(LOOKOUT_HEIGHT)} m · Toda la isla a tus pies`, note: "Gira la cámara para ver la vista" });
+      pr.unlock("lookout");
+      gameAudio.chime(5);
+      cameraControl.zoom = 1.75;
+      cameraControl.pitchOffset = 0.22;
+      cameraControl.lastInput = performance.now();
+    }
+    atLookout.current = onTop;
 
     if (envState.night > 0.8 && speed > 5) pr.unlock("night-owl");
     if (envState.rain > 0.8 && speed > 5) pr.unlock("storm");
@@ -533,6 +628,8 @@ export default function Fun() {
     <>
       <MissionArrow />
       <GpsRoute />
+      <TourDriver />
+      <Rally />
       <Tokens />
       <SkidMarks />
       <WheelFx />

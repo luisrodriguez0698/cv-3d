@@ -18,6 +18,12 @@ import { TerrainColliders, TerrainVisuals } from "./Terrain";
 import { ZonesPhysics, ZonesVisuals } from "./zones";
 import CarAudio from "./car/CarAudio";
 import Fun from "./Fun";
+import Grass from "./Grass";
+import Creek from "./Creek";
+import Wildlife from "./Wildlife";
+import Atmosphere from "./Atmosphere";
+import PhotoCapture from "./PhotoCapture";
+import { LookoutPhysics, LookoutSigns } from "./Lookout";
 import { useGame, type Quality } from "@/store/useGame";
 
 const DPR: Record<Quality, [number, number]> = {
@@ -49,6 +55,7 @@ function World() {
           <ZonesPhysics />
           <ZoneColliders />
           <Ramps />
+          <LookoutPhysics />
           <Car />
           <ReadySignal />
         </Physics>
@@ -56,6 +63,11 @@ function World() {
       {/* Visuales sin física */}
       <TerrainVisuals />
       <NatureVisuals trees={trees} />
+      <Grass />
+      <Creek />
+      <Wildlife />
+      <Atmosphere />
+      <LookoutSigns />
       <ZoneVisuals />
       <ZonesVisuals />
       <Particles />
@@ -70,6 +82,7 @@ export default function Experience() {
   const quality = useGame((s) => s.quality);
   const setQuality = useGame((s) => s.setQuality);
   const demoOpen = useGame((s) => s.demo !== null);
+  const photoMode = useGame((s) => s.photoMode);
 
   return (
     <Canvas
@@ -92,6 +105,7 @@ export default function Experience() {
       <AdaptiveDpr pixelated={false} />
       <World />
       <Effects />
+      {photoMode && <PhotoCapture />}
     </Canvas>
   );
 }

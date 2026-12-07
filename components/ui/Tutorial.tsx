@@ -11,14 +11,17 @@ export const TUTORIAL_ID = "tutorial";
 /** Abre el tutorial la primera vez que se juega (guardado en localStorage). */
 export function useFirstTimeTutorial() {
   const phase = useGame((s) => s.phase);
+  const intro = useGame((s) => s.intro);
   useEffect(() => {
-    if (phase !== "playing") return;
+    // Después de la intro de cámara, y no si el visitante llegó directo al recorrido guiado.
+    if (phase !== "playing" || intro !== "done") return;
+    if (new URLSearchParams(window.location.search).has("tour")) return;
     try {
       if (!localStorage.getItem(TUTORIAL_KEY)) useGame.getState().setOpenPanel(TUTORIAL_ID);
     } catch {
       /* localStorage bloqueado: no pasa nada */
     }
-  }, [phase]);
+  }, [phase, intro]);
 }
 
 export function closeTutorial() {

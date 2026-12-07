@@ -14,7 +14,18 @@ export const cameraControl = {
   lastInput: -Infinity,
   /** Recentrado inmediato pedido (tecla C). */
   recenterNow: false,
+  /** Avance de la intro de cámara (0..1), por frames (no se salta si el primer frame tarda). */
+  introT: 0,
 };
+
+/** Límites más amplios en el modo foto. */
+export const PHOTO_LIMITS = { pitchMin: -0.45, pitchMax: 1.3, zoomMin: 0.3, zoomMax: 4.5 };
+
+/** Modo foto: lente (fov) y captura pendiente. */
+export const photo = { fov: 55, capture: false };
+
+/** Duración de la intro tipo dron (s). */
+export const INTRO_DURATION = 7.5;
 
 export const CAMERA_LIMITS = {
   pitchMin: -0.32,

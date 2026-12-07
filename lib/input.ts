@@ -20,6 +20,12 @@ export const keys = new Set<string>();
 /** Valores del joystick táctil (los escribe el joystick de la Fase 4). */
 export const touch = { throttle: 0, steer: 0, handbrake: false, active: false, horn: false };
 
+/** Piloto automático (recorrido guiado): si está activo, sustituye al teclado y al táctil. */
+export const autopilot = { active: false, throttle: 0, steer: 0, handbrake: false };
+
+/** ¿Hay algún control de conducción pulsado por el jugador? */
+export const manualDriving = () => touch.active || ["KeyW", "KeyS", "KeyA", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].some((k) => keys.has(k));
+
 /** ¿Está sonando el claxon? (tecla B o botón táctil). */
 export const hornPressed = () => keys.has("KeyB") || touch.horn;
 
@@ -32,6 +38,12 @@ const pressed = (codes: string[]) => codes.some((c) => keys.has(c));
 
 /** Combina teclado y táctil en `input`. Se llama una vez por paso de física. */
 export function sampleInput(): DriveInput {
+  if (autopilot.active) {
+    input.throttle = autopilot.throttle;
+    input.steer = autopilot.steer;
+    input.handbrake = autopilot.handbrake;
+    return input;
+  }
   const kThrottle = (pressed(FORWARD) ? 1 : 0) - (pressed(BACK) ? 1 : 0);
   const kSteer = (pressed(LEFT) ? 1 : 0) - (pressed(RIGHT) ? 1 : 0);
   input.throttle = touch.active ? touch.throttle : kThrottle;
