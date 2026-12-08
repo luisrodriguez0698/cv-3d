@@ -188,7 +188,7 @@ function Lobby() {
         {!solo && <span className="rounded-full bg-white px-3 py-1 text-xs font-bold ring-1 ring-ink/10">Sala {useMP.getState().code}</span>}
       </div>
       <p className="mb-1 rounded-xl bg-white px-3 py-2 text-xs text-ink/70">
-        {solo ? "Corres solo contra el reloj en el mundo de carreras. Tu mejor tiempo se guarda en este dispositivo." : host ? "Elige la pista y da la salida cuando estén listos. Se corre en el mundo de carreras; al terminar se vota la siguiente." : "El anfitrión elige la pista y da la salida. Elige tu vehículo y marca «Estoy listo»."}
+        {solo ? "Corres solo contra el reloj en el mundo de carreras. Tu mejor tiempo se guarda en este dispositivo." : host ? "Elige la pista y da la salida cuando estén listos. Se corre en el mundo de carreras; al terminar se vota la siguiente." : "Te uniste automáticamente a la carrera del anfitrión: él elige la pista y da la salida. Tú solo elige tu vehículo."}
       </p>
 
       <Label>Pista</Label>
@@ -244,7 +244,7 @@ function Lobby() {
                     {p.name} {p.me && <span className="text-ink/40">(tú)</span>} {isH && <span className="text-ink/40">· anfitrión</span>}
                   </span>
                   {car && <span title={VEHICLES[car].name}>{VEHICLES[car].emoji}</span>}
-                  <span className={ok ? "text-[#1a9e72]" : "text-ink/40"}>{ok ? "✓ listo" : "… esperando"}</span>
+                  <span className={ok ? "text-[#1a9e72]" : "text-ink/40"}>{ok ? "✓ corre" : "no corre"}</span>
                 </li>
               );
             })}
@@ -263,7 +263,7 @@ function Lobby() {
           </button>
         ) : (
           <button type="button" onClick={() => setReady(!meReady)} className={`flex-1 rounded-xl px-3 py-2.5 font-bold shadow ${meReady ? "bg-[#22c38e] text-white" : "bg-coral text-white"}`}>
-            {meReady ? "✓ Listo (esperando salida)" : "🙋 Estoy listo"}
+            {meReady ? "✓ Corro (esperando la salida) · toca para no correr" : "🙋 Sí quiero correr"}
           </button>
         )}
       </div>

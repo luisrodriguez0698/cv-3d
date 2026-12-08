@@ -36,7 +36,8 @@ import { useGame, type Quality } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
 import { MISSION, useProgress } from "@/store/useProgress";
 import { detectTricks, useStunt } from "@/store/useStunt";
-import { tourZone } from "@/store/useTour";
+import { tourZone, useTour } from "@/store/useTour";
+import { useSettings } from "@/lib/settings";
 import TourDriver from "./Tour";
 import Rally from "./Rally";
 import { rallyTarget, useRally } from "@/store/useRally";
@@ -624,10 +625,16 @@ function AchievementWatcher() {
 
 /** Todo lo "divertido": va fuera de <Physics>. */
 export default function Fun() {
+  // Flechas de guía (sobre el coche y en el suelo): opcionales en Ajustes. El recorrido guiado y el
+  // rally las muestran siempre porque las necesitan.
+  const guides = useSettings((s) => s.guides);
+  const touring = useTour((s) => s.active);
+  const rally = useRally((s) => s.stage !== "idle");
+  const show = guides || touring || rally;
   return (
     <>
-      <MissionArrow />
-      <GpsRoute />
+      {show && <MissionArrow />}
+      {show && <GpsRoute />}
       <TourDriver />
       <Rally />
       <Tokens />

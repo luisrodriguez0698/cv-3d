@@ -86,6 +86,8 @@ function Modes() {
   const code = useMP((s) => s.code);
   const count = useMP((s) => s.players.length + 1);
   const online = status === "online";
+  const amHost = useMP((s) => !!s.selfId && s.hostId === s.selfId);
+  const hostLobby = useRace((s) => s.hostLobby);
 
   const openWorld = () => {
     if (useRace.getState().stage !== "off") leaveRace();
@@ -109,7 +111,7 @@ function Modes() {
     <>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <ModeCard emoji="🗺️" title="Mundo abierto" desc="Explora la isla, la sierra y el desierto a tu ritmo (y personaliza tu vehículo)" tag={online ? `👥 Sala ${code}` : "👤 Libre"} accent="#22c38e" onClick={openWorld} />
-        <ModeCard emoji="🏁" title="Carrera en línea" desc="En el mundo de carreras: 3 circuitos, vehículos equilibrados, podio y votación" tag={online ? `👥 ${count} en la sala` : "👥 2–8 jugadores"} accent="#ff6b5b" onClick={race} />
+        <ModeCard emoji="🏁" title="Carrera en línea" desc="En el mundo de carreras: 3 circuitos, vehículos equilibrados, podio y votación" tag={!online ? "👥 2–8 jugadores · creas la sala" : amHost ? `👑 Tú la creas · ${count} en la sala` : hostLobby ? "🟢 ¡Carrera abierta! Únete" : "👑 La crea el anfitrión"} accent="#ff6b5b" onClick={race} />
         <ModeCard
           emoji="⏱️"
           title="Contrarreloj"

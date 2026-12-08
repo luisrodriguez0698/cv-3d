@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useEffect, useState } from "react";
-import { Canvas } from "@react-three/fiber";
+import { Canvas, useThree } from "@react-three/fiber";
 import { PerformanceMonitor } from "@react-three/drei";
 import { Physics } from "@react-three/rapier";
 import { NeutralToneMapping } from "three";
@@ -11,6 +11,7 @@ import Debris from "./Debris";
 import Destructibles from "./Destructibles";
 import Particles from "./fx/Particles";
 import Effects from "./Effects";
+import DetailCulling from "./DetailCulling";
 import Lighting from "./Lighting";
 import { BreakableColliders, NatureVisuals, useTrees } from "./Nature";
 import { Ramps, ZoneColliders, ZoneVisuals } from "./Props";
@@ -125,6 +126,17 @@ function World() {
   );
 }
 
+/** En /drive?debug expone el renderer (draw calls, triángulos, programas) para medir. */
+function DebugGl() {
+  const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
+  useEffect(() => {
+    const w = window as unknown as { __cv?: Record<string, unknown> };
+    if (w.__cv) Object.assign(w.__cv, { gl, scene });
+  }, [gl, scene]);
+  return null;
+}
+
 export default function Experience() {
   const quality = useGame((s) => s.quality);
   const setQuality = useGame((s) => s.setQuality);
@@ -143,24 +155,28 @@ export default function Experience() {
       gl={{ antialias: quality === "low", powerPreference: "high-performance", toneMapping: NeutralToneMapping }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {/* Si el equipo no llega a los fps, bajamos la calidad automáticamente. */}
+      {/* Si el equipo no llega a los fps: primero baja un poco la resolución y, en automático, la
+          calidad. Solo baja (nunca sube sola) y espera a que la caída sea sostenida: cada cambio de
+          resolución redimensiona el lienzo y provoca un tirón, así que se hace pocas veces. */}
       <PerformanceMonitor
-        flipflops={6}
-        onIncline={() => setDpr((d) => Math.min(maxDpr(useGame.getState().quality), +(d + 0.15).toFixed(2)))}
+        ms={500}
+        iterations={10}
+        flipflops={3}
         onDecline={() => {
           const q = useGame.getState().quality;
           const min = DPR[q][0];
           if (dpr > min + 0.01) {
-            setDpr((d) => Math.max(min, +(d - 0.15).toFixed(2)));
+            setDpr((d) => Math.max(min, +(d - 0.2).toFixed(2)));
             return;
           }
-          // Ya en la resolución mínima: en automático, baja la calidad.
           if (useSettings.getState().graphics !== "auto") return;
           if (q === "high") setQuality("medium");
           else if (q === "medium") setQuality("low");
         }}
       />
       <World />
+      <DebugGl />
+      <DetailCulling />
       <Effects />
       {photoMode && <PhotoCapture />}
     </Canvas>

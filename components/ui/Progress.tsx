@@ -1,5 +1,6 @@
 "use client";
 
+import { useSettings } from "@/lib/settings";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import gsap from "gsap";
@@ -16,6 +17,7 @@ export function MissionTracker() {
   const tokens = useProgress((s) => s.tokens.length);
   const achievements = useProgress((s) => s.achievements);
   const dismissed = useProgress((s) => s.missionDismissed);
+  const guides = useSettings((s) => s.guides);
   const dismissMission = useProgress((s) => s.dismissMission);
   const teleport = useGame((s) => s.teleport);
   const [tab, setTab] = useState<"mision" | "logros" | null>(null);
@@ -72,8 +74,8 @@ export function MissionTracker() {
               );
             })}
           </ol>
-          <p className="mt-2 text-[10px] text-ink/50">Abre un cartel con E en cada zona. Sigue la flecha sobre el coche.</p>
-          {next && (
+          <p className="mt-2 text-[10px] text-ink/50">Abre un cartel con E en cada zona. Puedes activar las flechas de guía en Jugar → Ajustes.</p>
+          {next && guides && (
             <button type="button" onClick={() => dismissMission(!dismissed)} className="mt-1 text-[10px] font-semibold text-ink/50 underline">
               {dismissed ? "Mostrar flecha" : "Ocultar flecha"}
             </button>

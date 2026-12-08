@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Environment, Lightformer } from "@react-three/drei";
-import { BackSide, Color, DirectionalLight, Fog, HemisphereLight, ShaderMaterial, Vector3 } from "three";
+import { BackSide, Color, DirectionalLight, Fog, HemisphereLight, Mesh, PerspectiveCamera, ShaderMaterial, Vector3 } from "three";
 import { carState } from "@/lib/carState";
 import { envState, PRESETS, sampleEnv } from "@/lib/environment";
 import { useGame } from "@/store/useGame";
@@ -112,8 +112,9 @@ function useSkyMaterial() {
 }
 
 /** Anima la transición entre día, atardecer y noche. */
-function DayNight({ sky, sun, hemi }: { sky: ShaderMaterial; sun: React.RefObject<DirectionalLight | null>; hemi: React.RefObject<HemisphereLight | null> }) {
+function DayNight({ sky, sun, hemi, dome }: { sky: ShaderMaterial; sun: React.RefObject<DirectionalLight | null>; hemi: React.RefObject<HemisphereLight | null>; dome: React.RefObject<Mesh | null> }) {
   const scene = useThree((s) => s.scene);
+  const camera = useThree((s) => s.camera) as PerspectiveCamera;
   const tmp = useMemo(() => new Color(), []);
 
   useFrame((_, dt) => {
@@ -151,6 +152,19 @@ function DayNight({ sky, sun, hemi }: { sky: ShaderMaterial; sun: React.RefObjec
       if (rain > 0) scene.fog.color.lerp(tmp, rain * 0.7);
       scene.fog.near = num("fogNear") * (1 - rain * 0.6);
       scene.fog.far = num("fogFar") * (1 - rain * 0.45);
+      // No dibujar lo que la niebla ya tapa del todo: el plano lejano de la cámara llega justo
+      // hasta donde termina la niebla (antes eran 900 m aunque más allá de ~450 m no se veía nada).
+      const far = Math.round(Math.min(900, scene.fog.far + 60) / 10) * 10;
+      if (camera.far !== far) {
+        camera.far = far;
+        camera.updateProjectionMatrix();
+      }
+    }
+    // El cielo acompaña a la cámara y cabe dentro del plano lejano.
+    const d = dome.current;
+    if (d) {
+      d.position.copy(camera.position);
+      d.scale.setScalar((camera.far * 0.92) / 800);
     }
     scene.environmentIntensity = num("envIntensity");
 
@@ -175,16 +189,17 @@ export default function Lighting() {
   const sky = useSkyMaterial();
   const sun = useRef<DirectionalLight>(null);
   const hemi = useRef<HemisphereLight>(null);
+  const dome = useRef<Mesh>(null);
   return (
     <>
       <color attach="background" args={[PRESETS[1].skyHorizon]} />
       <fog attach="fog" args={[PRESETS[1].fog, 110, 420]} />
-      <mesh material={sky} renderOrder={-1} frustumCulled={false}>
+      <mesh ref={dome} material={sky} renderOrder={-1} frustumCulled={false}>
         <sphereGeometry args={[800, 32, 16]} />
       </mesh>
       <hemisphereLight ref={hemi} args={["#ffe6cc", "#6a9a55", 0.9]} />
       <Sun lightRef={sun} />
-      <DayNight sky={sky} sun={sun} hemi={hemi} />
+      <DayNight sky={sky} sun={sun} hemi={hemi} dome={dome} />
       {/* Mapa de entorno generado localmente (sin descargar HDRIs): reflejos en la pintura y el agua. */}
       <Environment resolution={128} frames={1} environmentIntensity={0.6}>
         <Lightformer form="rect" intensity={3} color="#ffd2a6" position={[-6, 4, -8]} scale={[12, 4, 1]} />

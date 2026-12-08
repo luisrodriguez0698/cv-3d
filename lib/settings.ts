@@ -30,12 +30,16 @@ export interface SettingsState extends Volumes {
   nameTags: boolean;
   /** Avisos en el chat cuando alguien entra o sale. */
   joinNotices: boolean;
+  /** Contador de cuadros por segundo en pantalla. */
+  showFps: boolean;
+  /** Flechas de guía hacia la siguiente zona (sobre el coche y en el suelo). */
+  guides: boolean;
   set: (patch: Partial<Omit<SettingsState, "set" | "reset">>) => void;
   reset: () => void;
 }
 
 const KEY = "cv3d:settings:v1";
-export const DEFAULT_SETTINGS = { master: 0.9, engine: 1, effects: 1, ambient: 1, players: 1, voice: 1, graphics: "auto" as const, nameTags: true, joinNotices: true };
+export const DEFAULT_SETTINGS = { master: 0.9, engine: 1, effects: 1, ambient: 1, players: 1, voice: 1, graphics: "auto" as const, nameTags: true, joinNotices: true, showFps: false, guides: false };
 
 function load(): Partial<SettingsState> {
   if (typeof window === "undefined") return {};

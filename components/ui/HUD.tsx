@@ -10,6 +10,7 @@ import Minimap from "./Minimap";
 import { useWorldMode } from "@/lib/worldMode";
 import { ChatOverlay, MultiplayerButton, MultiplayerPanel, PlayerList } from "./Multiplayer";
 import GameMenu, { PlayButton } from "./GameMenu";
+import { FpsMeter } from "./Settings";
 import RaceUI from "./RaceUI";
 import SkillToasts from "./SkillToasts";
 import SoundToggle from "./SoundToggle";
@@ -347,6 +348,7 @@ export default function HUD() {
       <PlayerList touch={isTouch} />
       <RaceUI compact={isTouch} />
       <GameMenu />
+      <FpsMeter />
       <MultiplayerPanel />
       {destroyed && (
         <div className="absolute inset-x-0 top-1/3 flex justify-center">

@@ -1,5 +1,6 @@
 "use client";
 
+import { useGame } from "@/store/useGame";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Color, InstancedMesh, Object3D, PointLight, Vector3 } from "three";
@@ -208,9 +209,10 @@ function ExplosionFlash() {
 }
 
 export default function Particles() {
+  const quality = useGame((s) => s.quality);
   return (
     <>
-      <ExplosionFlash />
+      {quality === "high" && <ExplosionFlash />}
       <ParticleLayer kind="smoke" />
       <ParticleLayer kind="fire" />
       <CarEmitters />

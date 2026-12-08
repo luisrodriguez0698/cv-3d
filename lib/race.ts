@@ -95,6 +95,8 @@ interface RaceState {
   loaded: Record<string, boolean>;
   /** performance.now() en que empezó la carga. */
   loadStart: number;
+  /** El anfitrión tiene un lobby abierto (para poder volver a unirse). */
+  hostLobby: boolean;
 }
 
 const DEFAULT_CONFIG: RaceConfig = { track: "bosque", laps: 2, damage: "arcade", ghost: false };
@@ -120,6 +122,7 @@ export const useRace = create<RaceState>(() => ({
   newBest: false,
   loaded: {},
   loadStart: 0,
+  hostLobby: false,
 }));
 
 /** Reloj en vivo (s), sin re-renderizar React. */
@@ -172,11 +175,38 @@ function send(d: Record<string, unknown>) {
 export function openLobby(solo = false) {
   const st = useRace.getState();
   if (st.stage === "loading" || st.stage === "countdown" || st.stage === "running") return;
+  if (!solo && !isHost()) {
+    // En la sala solo el anfitrión crea carreras; los demás se unen a la que esté abierta.
+    if (!st.hostLobby) {
+      useGame.getState().showNotice("👑 Solo el anfitrión de la sala puede crear carreras", 3000);
+      return;
+    }
+    joinHostLobby(st.config, false);
+    sendRace({ k: "hello" });
+    return;
+  }
   const myCar = st.raceCar ?? useMP.getState().car.type;
   useRace.setState({ stage: "lobby", solo, ready: {}, myCar, cars: { [me()]: myCar } });
   if (solo) return;
-  if (isHost()) sendRace({ k: "lobby", config: st.config });
-  else sendRace({ k: "hello" });
+  sendRace({ k: "lobby", config: st.config });
+}
+
+/** El anfitrión abrió carrera: entro al lobby y quedo apuntado (puedo salirme con «No voy a correr»). */
+function joinHostLobby(config: RaceConfig, notice: boolean) {
+  const st = useRace.getState();
+  if (st.solo) {
+    // Estaba en la contrarreloj: si no está corriendo, se le saca para unirse.
+    if (st.stage === "loading" || st.stage === "countdown" || st.stage === "running") {
+      useGame.getState().showNotice("🏁 El anfitrión abrió una carrera: sal de la contrarreloj para unirte", 4000);
+      useRace.setState({ hostLobby: true });
+      return;
+    }
+    resetLocal();
+  }
+  const myCar = useRace.getState().raceCar ?? useMP.getState().car.type;
+  useRace.setState({ stage: "lobby", solo: false, config, ready: {}, myCar, cars: { [me()]: myCar }, hostLobby: true });
+  sendRace({ k: "ready", v: true, car: myCar });
+  if (notice) useGame.getState().showNotice("🏁 El anfitrión abrió una carrera: ya estás dentro", 3000);
 }
 
 export function setConfig(patch: Partial<RaceConfig>) {
@@ -486,7 +516,9 @@ const cleanCars = (c: unknown) => Object.fromEntries(Object.entries((c as Record
 
 function handle(e: MPEvent, local = false) {
   const st = useRace.getState();
-  if (st.solo && !local) return;
+  // El lobby del anfitrión llega aunque esté en la contrarreloj (para jalarlo a la carrera).
+  const hostCall = e.t === "r" && e.host && !local && ((e.d as RaceMsg).k === "lobby" || ((e.d as RaceMsg).k === "invite" && (e.d as RaceMsg).to === useMP.getState().selfId));
+  if (st.solo && !local && !hostCall) return;
   if (e.t === "join") {
     // Alguien entró mientras el anfitrión arma una carrera: se le abre el lobby a él.
     if (isHost() && st.stage === "lobby") sendRace({ k: "invite", to: e.id, config: st.config });
@@ -503,14 +535,14 @@ function handle(e: MPEvent, local = false) {
   const s = useRace.getState();
   switch (d.k) {
     case "lobby":
-      if (!e.host || !d.config) return;
-      if (s.stage !== "off" && s.stage !== "lobby") return;
-      useRace.setState({ stage: "lobby", config: d.config, ready: {}, myCar: s.raceCar ?? useMP.getState().car.type });
-          return;
+      if (!e.host || !d.config || !validTrack(d.config.track)) return;
+      if (!s.solo && s.stage !== "off" && s.stage !== "lobby") return;
+      joinHostLobby(d.config, s.stage === "off" || s.solo);
+      return;
     case "invite":
-      if (!e.host || !d.config || d.to !== useMP.getState().selfId || s.stage !== "off") return;
-      useRace.setState({ stage: "lobby", config: d.config, ready: {}, myCar: useMP.getState().car.type });
-          useGame.getState().showNotice("🏁 Se está armando una carrera: elige vehículo y márcate como listo", 3500);
+      if (!e.host || !d.config || !validTrack(d.config.track) || d.to !== useMP.getState().selfId) return;
+      if (!s.solo && s.stage !== "off") return;
+      joinHostLobby(d.config, true);
       return;
     case "cfg":
       if (e.host && d.config && validTrack(d.config.track)) useRace.setState({ config: d.config });
@@ -526,13 +558,15 @@ function handle(e: MPEvent, local = false) {
       return;
     case "start": {
       if (!e.host || !d.grid || !d.config || !validTrack(d.config.track)) return;
+      if (s.hostLobby) useRace.setState({ hostLobby: false });
       if (s.stage === "loading" || s.stage === "countdown" || s.stage === "running" || s.stage === "off") return;
       const env = d.env && (d.env.tod === 0 || d.env.tod === 1 || d.env.tod === 2) ? ({ tod: d.env.tod, rain: !!d.env.rain } as Env) : undefined;
       beginLoading(d.grid, d.config, env, cleanCars(d.cars));
       return;
     }
     case "end":
-      if (e.host && s.stage !== "off") {
+      if (e.host) useRace.setState({ hostLobby: false });
+      if (e.host && s.stage !== "off" && !s.solo) {
         if (s.stage !== "lobby") useGame.getState().showNotice("🏁 El anfitrión terminó la sesión de carreras", 2800);
         resetLocal();
       }

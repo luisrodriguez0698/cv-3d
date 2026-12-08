@@ -127,6 +127,42 @@ function VoiceSection() {
   );
 }
 
+/** Contador de FPS (si está activado en Ajustes). Verde ≥ 50, ámbar ≥ 30, rojo por debajo. */
+export function FpsMeter() {
+  const on = useSettings((s) => s.showFps);
+  const el = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!on) return;
+    let raf = 0;
+    let frames = 0;
+    let worst = 0;
+    let last = performance.now();
+    let start = last;
+    const loop = (t: number) => {
+      frames++;
+      worst = Math.max(worst, t - last);
+      last = t;
+      if (t - start >= 500 && el.current) {
+        const fps = Math.round((frames * 1000) / (t - start));
+        el.current.textContent = `${fps} FPS · peor ${Math.round(worst)} ms`;
+        el.current.style.color = fps >= 50 ? "#22c38e" : fps >= 30 ? "#ffb020" : "#ff4a4a";
+        frames = 0;
+        worst = 0;
+        start = t;
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [on]);
+  if (!on) return null;
+  return (
+    <div className="pointer-events-none fixed top-[max(64px,calc(env(safe-area-inset-top)+56px))] right-3 z-30 rounded-lg bg-ink/80 px-2 py-1 font-mono text-[11px] font-bold tabular-nums">
+      <span ref={el} className="text-cream">… FPS</span>
+    </div>
+  );
+}
+
 export default function SettingsPanel() {
   const muted = useSyncExternalStore(
     (cb) => gameAudio.subscribe(cb),
@@ -136,6 +172,8 @@ export default function SettingsPanel() {
   const graphics = useSettings((s) => s.graphics);
   const nameTags = useSettings((s) => s.nameTags);
   const joinNotices = useSettings((s) => s.joinNotices);
+  const showFps = useSettings((s) => s.showFps);
+  const guides = useSettings((s) => s.guides);
   const set = useSettings((s) => s.set);
   const reset = useSettings((s) => s.reset);
 
@@ -166,6 +204,8 @@ export default function SettingsPanel() {
             />
             <p className="mt-1 text-xs text-ink/50">{graphics === "auto" ? "Baja sola si tu equipo no alcanza los cuadros por segundo." : "Fija: no cambia aunque el juego vaya lento."}</p>
           </div>
+          <Toggle on={guides} onChange={(v) => set({ guides: v })} label="Flechas de guía" hint="Flecha sobre el coche y camino en el suelo hacia la siguiente zona" />
+          <Toggle on={showFps} onChange={(v) => set({ showFps: v })} label="Mostrar FPS" hint="Cuadros por segundo, arriba a la derecha" />
           <Toggle on={nameTags} onChange={(v) => set({ nameTags: v })} label="Nombres sobre los coches" hint="De los demás jugadores" />
           <Toggle on={joinNotices} onChange={(v) => set({ joinNotices: v })} label="Avisos de entrada y salida" hint="En el chat de la sala" />
         </Section>

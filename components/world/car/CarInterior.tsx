@@ -1,15 +1,15 @@
 "use client";
 
-import { useMemo, useRef } from "react";
-import { useFrame } from "@react-three/fiber";
-import { CanvasTexture, Color, CylinderGeometry, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, SRGBColorSpace, Vector3 } from "three";
+import { useEffect, useMemo, useRef } from "react";
+import { useFrame, useThree } from "@react-three/fiber";
+import { CanvasTexture, Color, PerspectiveCamera, Vector4, CylinderGeometry, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, SRGBColorSpace, Vector3 } from "three";
 import { carState, MAX_HEALTH } from "@/lib/carState";
 import { cameraControl, cockpitAnchor } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
 import { drivetrain, gearLabel } from "@/lib/drivetrain";
 import { useGame } from "@/store/useGame";
 import type { CarMaterials } from "./CarModel";
-import { mirrors, renderMirrors } from "./mirrors";
+import { mirrors, renderMirrors, setMirrorsVisible, warmMirrors } from "./mirrors";
 
 /**
  * Interior de la camioneta: tablero con velocímetro y tacómetro de aguja, testigos,
@@ -244,6 +244,41 @@ export default function CarInterior({ m, rearSeat = true }: { m: CarMaterials; r
     }),
     [gear.tex, mode.tex],
   );
+
+  // Precompilar los materiales de la vista interior (cabina fina y espejos) al cargar: si no, se
+  // compilan la primera vez que cambias de cámara y el juego se traba un momento.
+  const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
+  const camera = useThree((s) => s.camera);
+  // Al cambiar la calidad cambia el número de luces y hay que volver a preparar los materiales.
+  const quality = useGame((s) => s.quality);
+  useEffect(() => {
+    const id = setTimeout(() => {
+      const f = fine.current;
+      const prev = f?.visible;
+      if (f) f.visible = true;
+      setMirrorsVisible(false);
+      // Variantes que usan los espejos (se dibujan a una textura, con otros ajustes de color).
+      warmMirrors(gl, scene);
+      setMirrorsVisible(true);
+      // Un cuadro "de prueba" desde el asiento, en 1 píxel: compila lo que solo se ve desde dentro.
+      const cam = (camera as PerspectiveCamera).clone();
+      cockpitAnchor.updateWorldMatrix(true, false);
+      cockpitAnchor.matrixWorld.decompose(cam.position, cam.quaternion, cam.scale);
+      cam.scale.set(1, 1, 1);
+      cam.updateMatrixWorld();
+      const vp = new Vector4();
+      gl.getViewport(vp);
+      const prevAuto = gl.autoClear;
+      gl.setViewport(0, 0, 1, 1);
+      gl.render(scene, cam);
+      gl.setViewport(vp);
+      gl.autoClear = prevAuto;
+      if (f && prev !== undefined) f.visible = prev;
+      setMirrorsVisible(cameraControl.mode === "cockpit");
+    }, 1500);
+    return () => clearTimeout(id);
+  }, [gl, scene, camera, quality]);
 
   useFrame((state) => {
     const cockpit = cameraControl.mode === "cockpit" && !useGame.getState().photoMode;

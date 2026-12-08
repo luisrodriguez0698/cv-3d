@@ -259,6 +259,7 @@ export default function Car() {
   const baseCfg = useMP((s) => s.car);
   // En carrera se corre con el vehículo elegido en el lobby (con los colores del garaje) y ajustes equilibrados.
   const raceCar = useRace((s) => s.raceCar);
+  const quality = useGame((s) => s.quality);
   const cfg = useMemo(() => (raceCar ? { ...baseCfg, type: raceCar } : baseCfg), [baseCfg, raceCar]);
   // Manejo y colores del vehículo elegido en el garaje.
   useEffect(() => {
@@ -1173,11 +1174,11 @@ export default function Car() {
           ))}
           {/* Luces traseras: reflejo rojo real detrás del coche. */}
           {/* Una sola luz centrada: cada luz extra encarece todos los materiales. */}
-          {[0].map((x, i) => (
+          {quality !== "low" && [0].map((x, i) => (
             <pointLight key={x} ref={(el) => void (tailLights.current[i] = el)} position={[x, 0.3, -2.85]} color="#ff2030" intensity={0} distance={6} decay={1.8} />
           ))}
           {/* Underglow: luz bajo el chasis, tira emisiva y resplandor en el suelo. */}
-          <pointLight ref={underLight} position={[0, -0.32, 0]} color="#00e5ff" intensity={0} distance={6} decay={1.6} />
+          {quality === "high" && <pointLight ref={underLight} position={[0, -0.32, 0]} color="#00e5ff" intensity={0} distance={6} decay={1.6} />}
           <mesh ref={underStrip} position={[0, -0.17, 0]} rotation-x={Math.PI / 2} visible={false}>
             <planeGeometry args={[1.6, 3.5]} />
             <meshBasicMaterial color="#00e5ff" toneMapped={false} />

@@ -346,11 +346,14 @@ function RemoteHeadlights() {
 export default function RemoteCars() {
   const players = useMP((s) => s.players);
   const online = useMP((s) => s.status === "online");
+  const quality = useGame((s) => s.quality);
   return (
     <>
       {online && <StateSender />}
       {online && <VoiceSpatial />}
-      {online && <RemoteHeadlights />}
+      {/* Siempre montadas (aunque no haya sala): si aparecieran al conectarse, cambiaría el número de
+          luces y se recompilarían todos los materiales (tirón). En calidad baja no hay. */}
+      {quality !== "low" && <RemoteHeadlights />}
       {players.map((p) => (
         <RemoteCar key={p.id} player={p} />
       ))}
