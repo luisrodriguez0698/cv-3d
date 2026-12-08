@@ -65,3 +65,9 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Icono del limpiaparabrisas (botón del HUD). */
+@keyframes wipe {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(68deg); }
+}

@@ -8,6 +8,7 @@ import { MISSION, useProgress } from "@/store/useProgress";
 import { TOKEN_COUNT } from "@/lib/tokens";
 import { ZONES, zoneById } from "@/lib/world";
 import Minimap from "./Minimap";
+import GearBadge from "./GearBadge";
 import SoundToggle from "./SoundToggle";
 import VehicleToggles from "./VehicleToggles";
 import { MissionTracker } from "./Progress";
@@ -21,11 +22,13 @@ const MENU_ID = "menu";
 /** Velocímetro grande abajo al centro, con el estado del coche debajo (como en los juegos de carreras). */
 function MobileSpeedo() {
   const speed = useGame((s) => s.speedKmh);
+  const gear = useGame((s) => s.gear);
   const health = useGame((s) => s.health);
   const color = health > 60 ? "#22c38e" : health > 25 ? "#ffb020" : "#ff4a4a";
   return (
     <div className="pointer-events-none flex flex-col items-center rounded-2xl bg-ink/55 px-4 pt-1 pb-2 text-cream backdrop-blur" aria-live="off">
-      <p className="flex items-baseline gap-1">
+      <p className="flex items-center gap-2">
+        <GearBadge gear={gear} dark />
         <span className="font-display text-[clamp(22px,7.5vh,40px)] leading-none font-bold tabular-nums">{speed}</span>
         <span className="text-[10px] font-bold text-cream/70">KM/H</span>
       </p>

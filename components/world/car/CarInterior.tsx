@@ -9,24 +9,25 @@ import { gameAudio } from "@/lib/audio";
 import { drivetrain, gearLabel } from "@/lib/drivetrain";
 import { useGame } from "@/store/useGame";
 import type { CarMaterials } from "./CarModel";
+import { mirrors, renderMirrors } from "./mirrors";
 
 /**
  * Interior de la camioneta: tablero con velocímetro y tacómetro de aguja, testigos,
- * volante que gira con la dirección (con las manos del conductor), asientos, palanca de
- * cambios, freno de mano y retrovisor. El conductor va del lado +X (su izquierda).
+ * volante que gira con la dirección (las manos solo se ven desde fuera), asientos, palanca de
+ * cambios, freno de mano y retrovisor que refleja de verdad. El conductor va del lado +X (su izquierda).
  */
 
 const FONT = "'Fredoka', 'Outfit', system-ui, sans-serif";
 /** Lado del conductor. */
 const DX = 0.42;
 /** Volante: centro, inclinación (rad) y radio. */
-const WHEEL_C = new Vector3(DX, 0.97, 0.3);
-const WHEEL_TILT = 0.41;
-const WHEEL_R = 0.15;
+const WHEEL_C = new Vector3(DX, 0.93, 0.15);
+const WHEEL_TILT = 0.5;
+const WHEEL_R = 0.19;
 /** Giro máximo del volante (rad) con la dirección a tope. */
 const WHEEL_TURN = 2.3;
 /** Ojos del conductor (cámara interior). */
-export const EYE: [number, number, number] = [DX, 1.235, -0.32];
+export const EYE: [number, number, number] = [DX, 1.26, -0.32];
 const SHOULDERS: [number, number, number][] = [
   [DX + 0.2, 1.0, -0.38],
   [DX - 0.2, 1.0, -0.38],
@@ -223,6 +224,7 @@ export default function CarInterior({ m }: { m: CarMaterials }) {
   const lever = useRef<Group>(null);
   const driver = useRef<Group>(null);
   const fine = useRef<Group>(null);
+  const hands = useRef<Group>(null);
   const arms = useRef<(Mesh | null)[]>([]);
   const gloves = useRef<(Mesh | null)[]>([]);
   const gear = useGearDisplay();
@@ -243,12 +245,14 @@ export default function CarInterior({ m }: { m: CarMaterials }) {
     [gear.tex, mode.tex],
   );
 
-  useFrame(() => {
+  useFrame((state) => {
     const cockpit = cameraControl.mode === "cockpit" && !useGame.getState().photoMode;
     const game = useGame.getState();
     // En el móvil (calidad baja) los detalles finos solo se dibujan desde dentro.
     if (fine.current) fine.current.visible = cockpit || game.quality !== "low";
     if (driver.current) driver.current.visible = !cockpit;
+    if (hands.current) hands.current.visible = !cockpit;
+    renderMirrors(state.gl, state.scene, cockpit && !carState.destroyed, game.quality === "low");
 
     // Volante y manos.
     const turn = -carState.steer * WHEEL_TURN;
@@ -317,6 +321,8 @@ export default function CarInterior({ m }: { m: CarMaterials }) {
   return (
     <group>
       <primitive object={cockpitAnchor} position={EYE} />
+      {/* Cámara del retrovisor: detrás de la cabina, para ver el camino y no los asientos */}
+      <primitive object={mirrors.center.anchor} position={[0, 1.48, -2.1]} rotation-x={-0.07} />
 
       {/* Piso alfombrado */}
       <mesh position={[0, 0.748, -0.62]} material={m.dash}>
@@ -387,24 +393,25 @@ export default function CarInterior({ m }: { m: CarMaterials }) {
 
       {/* Volante: columna, aro, rayos y centro (gira con la dirección) */}
       <group position={WHEEL_C} rotation-x={WHEEL_TILT}>
-        <mesh position={[0, 0, 0.13]} rotation-x={Math.PI / 2} material={m.trim}>
-          <cylinderGeometry args={[0.025, 0.035, 0.26, 8]} />
+        <mesh position={[0, 0, 0.17]} rotation-x={Math.PI / 2} material={m.trim}>
+          <cylinderGeometry args={[0.028, 0.04, 0.34, 8]} />
         </mesh>
         <group ref={wheelSpin}>
           <mesh material={mats.wheel}>
-            <torusGeometry args={[WHEEL_R, 0.017, 8, 28]} />
+            <torusGeometry args={[WHEEL_R, 0.021, 10, 36]} />
           </mesh>
           {[0, Math.PI / 2, -Math.PI / 2].map((a) => (
-            <mesh key={a} position={[Math.cos(a - Math.PI / 2) * 0.075, Math.sin(a - Math.PI / 2) * 0.075, 0.005]} rotation-z={a} material={m.steel}>
-              <boxGeometry args={[0.022, WHEEL_R, 0.012]} />
+            <mesh key={a} position={[Math.cos(a - Math.PI / 2) * WHEEL_R * 0.5, Math.sin(a - Math.PI / 2) * WHEEL_R * 0.5, 0.005]} rotation-z={a} material={m.steel}>
+              <boxGeometry args={[0.026, WHEEL_R, 0.014]} />
             </mesh>
           ))}
           <mesh position={[0, 0, -0.01]} rotation-x={Math.PI / 2} material={mats.wheel}>
-            <cylinderGeometry args={[0.045, 0.05, 0.04, 12]} />
+            <cylinderGeometry args={[0.055, 0.06, 0.045, 14]} />
           </mesh>
         </group>
       </group>
-      {/* Guantes sobre el aro y brazos (hombro → codo → mano) */}
+      {/* Guantes sobre el aro y brazos (hombro → codo → mano); ocultos en la vista interior */}
+      <group ref={hands}>
       {[0, 1].map((i) => (
         <mesh key={i} ref={(el) => void (gloves.current[i] = el)} material={mats.glove}>
           <boxGeometry args={[0.05, 0.085, 0.055]} />
@@ -413,6 +420,7 @@ export default function CarInterior({ m }: { m: CarMaterials }) {
       {[0, 1, 2, 3].map((i) => (
         <mesh key={i} ref={(el) => void (arms.current[i] = el)} geometry={rod} material={mats.sleeve} />
       ))}
+      </group>
 
       {/* Conductor (se oculta en la vista interior): torso y casco */}
       <group ref={driver}>
@@ -454,19 +462,19 @@ export default function CarInterior({ m }: { m: CarMaterials }) {
               </mesh>
             </group>
           ))}
-          {/* Marcha */}
-          <mesh position={[0, -0.034, 0.002]} material={mats.gear}>
-            <planeGeometry args={[0.032, 0.032]} />
+          {/* Marcha: arriba al centro, para que el volante no la tape */}
+          <mesh position={[0, 0.042, 0.002]} material={mats.gear}>
+            <planeGeometry args={[0.05, 0.05]} />
           </mesh>
           {/* Testigos */}
           {(
             [
-              ["left", -0.016, 0.032],
-              ["right", 0.016, 0.032],
-              ["lights", -0.016, 0.006],
-              ["brake", 0.016, 0.006],
-              ["4x4", -0.016, 0.066],
-              ["engine", 0.016, 0.066],
+              ["left", -0.06, 0.078],
+              ["right", 0.06, 0.078],
+              ["lights", -0.016, 0.0],
+              ["brake", 0.016, 0.0],
+              ["4x4", -0.016, -0.026],
+              ["engine", 0.016, -0.026],
             ] as const
           ).map(([icon, x, y]) => (
             <mesh key={icon} position={[x, y, 0.002]} material={mats.tell[icon]}>
@@ -476,15 +484,19 @@ export default function CarInterior({ m }: { m: CarMaterials }) {
         </group>
 
         {/* Retrovisor */}
-        <group position={[0, 1.3, 0.6]}>
-          <mesh position={[0, 0.04, 0.02]} material={m.trim}>
+        <group position={[0, 1.29, 0.6]}>
+          <mesh position={[0, 0.05, 0.02]} material={m.trim}>
             <boxGeometry args={[0.015, 0.06, 0.015]} />
           </mesh>
           <mesh material={m.trim}>
-            <boxGeometry args={[0.24, 0.065, 0.025]} />
+            <boxGeometry args={[0.3, 0.085, 0.025]} />
           </mesh>
           <mesh position={[0, 0, -0.014]} material={m.chrome}>
-            <boxGeometry args={[0.22, 0.05, 0.004]} />
+            <boxGeometry args={[0.28, 0.07, 0.004]} />
+          </mesh>
+          {/* Lo que se ve en el espejo (cámara hacia atrás) */}
+          <mesh position={[0, 0, -0.0165]} rotation-y={Math.PI} material={mirrors.center.material}>
+            <planeGeometry args={[0.28, 0.07]} />
           </mesh>
         </group>
       </group>

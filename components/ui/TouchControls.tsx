@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { input, touch } from "@/lib/input";
 import { useGame } from "@/store/useGame";
 import { cameraControl, toggleCockpit } from "@/lib/cameraControl";
-import { shift, toggleBlinker } from "@/lib/vehicle";
+import { cycleWipers, shift, toggleBlinker } from "@/lib/vehicle";
 
 /** ¿Pantalla táctil? (se decide en el navegador). */
 export function useIsTouch() {
@@ -151,6 +151,7 @@ function Tap({ aria, active, onTap, children }: { aria: string; active?: boolean
 /** Direccionales y cámara interior, encima de las flechas. */
 function CarButtons() {
   const blinker = useGame((s) => s.blinker);
+  const wipers = useGame((s) => s.wipers);
   const [cockpit, setCockpit] = useState(() => cameraControl.mode === "cockpit");
   const arrow = (d: string) => (
     <svg viewBox="0 0 24 24" className="w-[55%]" aria-hidden>
@@ -172,6 +173,12 @@ function CarButtons() {
       >
         🎥
       </Tap>
+      <Tap aria={`Limpiaparabrisas: ${["apagado", "lento", "rápido"][wipers]}`} active={wipers > 0} onTap={cycleWipers}>
+        <svg viewBox="0 0 24 24" className="w-[60%]" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
+          <path d="M3 18a9 9 0 0 1 18 0" opacity=".45" />
+          <path d="M12 18 6 9" />
+        </svg>
+      </Tap>
       <Tap aria="Direccional derecha" active={blinker === -1} onTap={() => toggleBlinker(-1)}>
         {arrow("M21 12 L13 4 L13 9 L3 9 L3 15 L13 15 L13 20 Z")}
       </Tap>
@@ -187,6 +194,8 @@ export default function TouchControls() {
   const intro = useGame((s) => s.intro);
   const photoMode = useGame((s) => s.photoMode);
   const manual = useGame((s) => s.transmission === "manual");
+  // Con un control conectado, los botones en pantalla sobran (se maneja con el control).
+  const gamepad = useGame((s) => s.gamepad);
 
   // Soltar todo si los controles desaparecen (panel abierto, etc.).
   useEffect(() => {
@@ -198,7 +207,7 @@ export default function TouchControls() {
     }
   }, [openPanel]);
 
-  if (!isTouch || phase !== "playing" || openPanel || intro === "playing" || photoMode) return null;
+  if (!isTouch || gamepad || phase !== "playing" || openPanel || intro === "playing" || photoMode) return null;
 
   return (
     <div

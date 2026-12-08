@@ -6,6 +6,7 @@ import { RoundedBox } from "@react-three/drei";
 import { BoxGeometry, CanvasTexture, CylinderGeometry, SRGBColorSpace, Group, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, Quaternion, TorusGeometry, Vector3, type WebGLProgramParametersWithUniforms } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { carState } from "@/lib/carState";
+import { mirrors } from "./mirrors";
 
 /** Llantas todoterreno con tacos. */
 export const WHEEL_RADIUS = 0.48;
@@ -518,16 +519,25 @@ export function CarBody({ m, parts, dents, glass }: CarBodyProps) {
       {(["mirrorL", "mirrorR"] as const).map((name) => {
         const s = name === "mirrorL" ? -1 : 1;
         return (
-          <group key={name} ref={part(name)} position={[s * 1.0, 0.98, 0.6]}>
+          <group key={name} ref={part(name)} position={[s * 1.0, 0.98, 0.42]} rotation-y={s * 0.3}>
             <mesh position={[-s * 0.06, -0.1, 0]} material={m.steel}>
               <boxGeometry args={[0.12, 0.03, 0.03]} />
             </mesh>
             <mesh material={m.trim} castShadow>
-              <boxGeometry args={[0.06, 0.2, 0.16]} />
+              <boxGeometry args={[0.15, 0.21, 0.05]} />
             </mesh>
-            <mesh position={[0, 0, -0.085]} material={m.chrome}>
-              <boxGeometry args={[0.05, 0.16, 0.01]} />
+            <mesh position={[0, 0, -0.026]} material={m.chrome}>
+              <boxGeometry args={[0.13, 0.18, 0.006]} />
             </mesh>
+            {/* Espejo del conductor: refleja de verdad en la vista interior */}
+            {s === 1 && (
+              <>
+                <mesh position={[0, 0, -0.0295]} rotation-y={Math.PI} material={mirrors.side.material}>
+                  <planeGeometry args={[0.13, 0.18]} />
+                </mesh>
+                <primitive object={mirrors.side.anchor} position={[0, 0, -0.04]} rotation-y={-0.35} />
+              </>
+            )}
           </group>
         );
       })}

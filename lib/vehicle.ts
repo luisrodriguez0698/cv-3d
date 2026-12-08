@@ -1,6 +1,7 @@
 import { gameAudio } from "@/lib/audio";
 import { useGame } from "@/store/useGame";
 import { carState } from "@/lib/carState";
+import { parking } from "@/lib/input";
 import { MAX_GEAR, drivetrain, setGear, wheelRpm, type DriveMode } from "@/lib/drivetrain";
 
 /** Tiempo que tarda el motor en arrancar (coincide con el sonido del burro de arranque). */
@@ -94,6 +95,15 @@ export function cycleDriveMode() {
 /** Colores del underglow (índice 0 = apagado). */
 export const UNDERGLOW_COLORS: (string | null)[] = [null, "#00e5ff", "#ff2bd6", "#39ff6a", "#ffb020", "#7c5cff"];
 
+/** Limpiaparabrisas: apagado → lento → rápido → apagado (tecla O o botón). */
+export function cycleWipers() {
+  const g = useGame.getState();
+  const next = ((g.wipers + 1) % 3) as 0 | 1 | 2;
+  g.setWipers(next);
+  g.showNotice(next === 0 ? "Limpiaparabrisas apagado" : next === 1 ? "🧽 Limpiaparabrisas: lento" : "🧽 Limpiaparabrisas: rápido", 1200);
+  gameAudio.click();
+}
+
 /** Cambia el color del underglow o lo apaga (tecla U o botón). */
 export function cycleUnderglow() {
   const g = useGame.getState();
@@ -123,4 +133,17 @@ export function toggleRain() {
 export function engineReady() {
   const g = useGame.getState();
   return g.engineOn && performance.now() >= g.engineReadyAt;
+}
+
+/**
+ * Freno de mano (Espacio): se pone o se quita con cada pulsación. En el aire Espacio es para
+ * las acrobacias, así que ahí no cambia.
+ */
+export function toggleParkingBrake() {
+  if (!carState.grounded) return;
+  parking.on = !parking.on;
+  const g = useGame.getState();
+  g.setParkingBrake(parking.on);
+  g.showNotice(parking.on ? "🅿️ Freno de mano puesto" : "Freno de mano quitado", 1200);
+  gameAudio.click();
 }

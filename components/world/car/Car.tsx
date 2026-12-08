@@ -15,16 +15,18 @@ import { glowTexture } from "@/lib/canvasTexture";
 import { envState } from "@/lib/environment";
 import { UNDERGLOW_COLORS } from "@/lib/vehicle";
 import { CABIN_Z, CarBody, DIFF_Y, GLASS_DAMAGE, WHEEL_Z, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, mudUniforms, useCarMaterials, type DentRefs, type GlassRefs, type PartName, type PartRefs, type Region } from "./CarModel";
+import Wipers from "./Wipers";
+import { rumble } from "@/lib/gamepad";
 import CarInterior from "./CarInterior";
 import { emitParticles } from "../fx/Particles";
 import { explode } from "../fx/explode";
 import { externalHit } from "@/lib/fxState";
-import { recenterCamera } from "@/lib/cameraControl";
+import { cameraControl, recenterCamera } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
 import { engineReady } from "@/lib/vehicle";
 import { carState, MAX_HEALTH } from "@/lib/carState";
-import { autopilot, input, sampleInput } from "@/lib/input";
-import { GEAR_FORCE, IDLE, LOW_RANGE, MAX_GEAR, clutchRpm, drivetrain, setGear, torqueAt, wheelRpm } from "@/lib/drivetrain";
+import { autopilot, input, parking, sampleInput } from "@/lib/input";
+import { GEAR_FORCE, IDLE, LOW_RANGE, MAX_GEAR, clutchRpm, drivetrain, gearLabel, setGear, torqueAt, wheelRpm } from "@/lib/drivetrain";
 import { useGame } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
 import { RALLY, SIERRA_SPAWN, SPAWN, ZONES, ZONE_PAD_RADIUS, isOnRoad, mudAt, spawnForZone } from "@/lib/world";
@@ -226,6 +228,8 @@ export default function Car() {
   const upsideTimer = useRef(0);
   const airTime = useRef(0);
   const hudTick = useRef(0);
+  /** Aviso de "quita el freno de mano" si se acelera con él puesto. */
+  const parkHint = useRef({ t: 0, shown: false });
   const spots = useRef<(SpotLight | null)[]>([]);
   const tailLights = useRef<(PointLight | null)[]>([]);
   const brakeGlows = useRef<(Mesh | null)[]>([]);
@@ -434,6 +438,14 @@ export default function Car() {
     if (carState.health <= 0) destroy(worldDir);
   };
 
+  /** Altura del suelo bajo (x, z) cerca de `y`: el terreno o un puente, ignorando el propio coche. */
+  const groundBelow = (x: number, y: number, z: number) => {
+    const terrain = heightAt(x, z);
+    const from = Math.max(y, terrain) + 1.5;
+    const hit = world.castRay(new rapier.Ray({ x, y: from, z }, { x: 0, y: -1, z: 0 }), 60, true, undefined, undefined, undefined, body.current ?? undefined, (col) => !col.isSensor() && (col.parent()?.isFixed() ?? true));
+    return hit ? Math.max(terrain, from - hit.timeOfImpact) : terrain;
+  };
+
   const placeCar = (position: [number, number, number], yaw: number, roll = 0) => {
     const b = body.current;
     if (!b) return;
@@ -544,6 +556,11 @@ export default function Car() {
     // El freno de mano bloquea las traseras: derrapan si se va rápido y sujetan el coche parado.
     const hb = handbrake && !frozen;
     const sliding = hb && Math.abs(speed) > 1.5;
+    // Con la palanca puesta y casi parado, el coche no arranca (aunque sea 4x4): el motor solo se revoluciona.
+    if (hb && parking.on && Math.abs(speed) < 4 && engine !== 0) {
+      engine = 0;
+      dtn.rpm = Math.max(dtn.rpm, 0.3 + 0.4 * Math.abs(throttle));
+    }
 
     let grounded = 0;
     for (let i = 0; i < 4; i++) {
@@ -610,7 +627,7 @@ export default function Car() {
       airTime.current += dt;
       if (airTime.current > 0.18) {
         const av = b.angvel();
-        const trick = handbrake;
+        const trick = frozen || inp.trick;
         const ramp = Math.min(1, (airTime.current - 0.18) * 4);
         const gain = Math.min(1, dt * 7) * ramp;
         const axis = (lx: number, ly: number, lz: number, inertia: number, input: number, rate: number) => {
@@ -647,7 +664,10 @@ export default function Car() {
     }
     const mag = Math.hypot(_dv.x, _dv.z) + Math.abs(_dv.y) * 0.35;
     // Sonido de golpe incluso en toques suaves (cajas, conos) que no dañan el coche.
-    if (mag > 1.6) gameAudio.impact(mag / 16);
+    if (mag > 1.6) {
+      gameAudio.impact(mag / 16);
+      rumble(mag / 14, mag / 10, 90 + Math.min(260, mag * 18));
+    }
     if (mag > DAMAGE.threshold && (!d.pending || mag > d.pending.length())) d.pending = _dv.clone();
   });
 
@@ -742,7 +762,8 @@ export default function Car() {
     // Faros: algo más intensos de noche (el ojo se adapta a la oscuridad).
     for (const s of spots.current) if (s) s.intensity = lightsOn ? 110 + envState.night * 60 : 0;
     // Reflejo rojo de las luces traseras en el suelo.
-    const tail = carState.destroyed ? 0 : carState.braking ? 8 : lightsOn ? 3 : 0;
+    // Desde la cabina se apaga: su brillo se reflejaba en el parabrisas como dos puntos rojos.
+    const tail = carState.destroyed || cameraControl.mode === "cockpit" ? 0 : carState.braking ? 8 : lightsOn ? 3 : 0;
     for (const l of tailLights.current) if (l) l.intensity = tail;
     const glow = carState.destroyed ? 0 : carState.braking ? 0.95 : lightsOn ? 0.35 : 0;
     for (const gm of brakeGlows.current) {
@@ -897,7 +918,7 @@ export default function Car() {
     // Reaparecer tras explotar, reparado.
     if (carState.destroyed && performance.now() - d.destroyedAt > DAMAGE.respawnDelay * 1000) {
       const p = carState.position;
-      placeCar([p.x, Math.max(p.y, 0) + 1.5, p.z], carState.yaw);
+      placeCar([p.x, groundBelow(p.x, p.y, p.z) + 1.6, p.z], carState.yaw);
       repair();
     }
 
@@ -913,8 +934,10 @@ export default function Car() {
     if (input.resetRequested) {
       input.resetRequested = false;
       if (!carState.destroyed) {
+        // Se apoya sobre lo que haya debajo (terreno, puente…), no sobre la altura actual: así,
+        // pulsar R varias veces seguidas no lo va subiendo cada vez más.
         const p = carState.position;
-        placeCar([p.x, Math.max(p.y, 0) + 2, p.z], carState.yaw);
+        placeCar([p.x, groundBelow(p.x, p.y, p.z) + 1.6, p.z], carState.yaw);
       }
     }
     if (carState.position.y < -6) {
@@ -922,10 +945,22 @@ export default function Car() {
       repair();
     }
 
+    // ¿Acelerando con el freno de mano puesto? Se avisa una vez.
+    const ph = parkHint.current;
+    if (!parking.on) ph.shown = false;
+    else if (!ph.shown && Math.abs(input.throttle) > 0.3 && Math.abs(carState.speed) < 2 && !autopilot.active) {
+      ph.t += delta;
+      if (ph.t > 1) {
+        ph.shown = true;
+        game.showNotice("🅿️ Tienes el freno de mano puesto: quítalo con Espacio", 2600);
+      }
+    } else ph.t = 0;
+
     hudTick.current += delta;
     if (hudTick.current > 0.1) {
       hudTick.current = 0;
       game.setSpeed(Math.round(Math.abs(carState.speed) * 3.6));
+      game.setGearLabel(gearLabel(game.transmission, game.engineOn));
       let zone: (typeof ZONES)[number]["id"] | null = null;
       for (const z of ZONES) {
         if (Math.hypot(carState.position.x - z.position[0], carState.position.z - z.position[1]) < ZONE_PAD_RADIUS + 8) zone = z.id;
@@ -970,6 +1005,7 @@ export default function Car() {
           <group ref={bodyRef}>
             <CarBody m={m} parts={parts} dents={dents} glass={glass} />
             <CarInterior m={m} />
+            <Wipers glass={glass} />
             {/* Resplandor de las calaveras (freno / luces) */}
             {[-0.8, 0.8].map((x, i) => (
               <mesh key={x} ref={(el) => void (brakeGlows.current[i] = el)} position={[x, 0.5, -2.08]} rotation-y={Math.PI} visible={false} renderOrder={2}>

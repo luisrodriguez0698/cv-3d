@@ -31,6 +31,12 @@ interface GameState {
   currentZone: ZoneId | null;
   /** Velocidad en km/h (se actualiza con baja frecuencia para el velocímetro). */
   speedKmh: number;
+  /** Marcha para el HUD ("P", "R", "D3", "2"…). */
+  gear: string;
+  /** Freno de mano puesto (Espacio). */
+  parkingBrake: boolean;
+  setParkingBrake: (on: boolean) => void;
+  setGearLabel: (gear: string) => void;
   /** Panel abierto: mientras no sea null el coche queda detenido. */
   openPanel: string | null;
   /** Petición pendiente de teletransporte (la consume el coche). */
@@ -62,6 +68,11 @@ interface GameState {
   /** Modo foto: sin interfaz, coche quieto y cámara libre. */
   photoMode: boolean;
   setPhotoMode: (on: boolean) => void;
+  /** Limpiaparabrisas: 0 apagado, 1 lento, 2 rápido. */
+  wipers: 0 | 1 | 2;
+  setWipers: (w: 0 | 1 | 2) => void;
+  /** Hay un control (Xbox…) conectado. */
+  gamepad: boolean;
   /** Índice de color del underglow (0 = apagado). */
   underglow: number;
   timeOfDay: TimeOfDay;
@@ -100,6 +111,8 @@ export const useGame = create<GameState>()((set) => ({
   quality: "high",
   currentZone: null,
   speedKmh: 0,
+  gear: "P",
+  parkingBrake: false,
   openPanel: null,
   teleportTo: null,
   upsideDown: false,
@@ -125,6 +138,8 @@ export const useGame = create<GameState>()((set) => ({
   photoMode: false,
   setPhotoMode: (photoMode) => set({ photoMode, ...(photoMode ? { openPanel: null } : {}) }),
   underglow: 0,
+  wipers: 0,
+  gamepad: false,
   timeOfDay: 1,
   raining: false,
   demo: null,
@@ -133,6 +148,8 @@ export const useGame = create<GameState>()((set) => ({
   setPhase: (phase) => set({ phase }),
   setQuality: (quality) => set({ quality }),
   setCurrentZone: (currentZone) => set((s) => (s.currentZone === currentZone ? s : { currentZone })),
+  setParkingBrake: (parkingBrake) => set({ parkingBrake }),
+  setGearLabel: (gear) => set((s) => (s.gear === gear ? s : { gear })),
   setSpeed: (speedKmh) => set((s) => (s.speedKmh === speedKmh ? s : { speedKmh })),
   setOpenPanel: (openPanel) => set({ openPanel }),
   teleport: (teleportTo) => set({ teleportTo }),
@@ -142,6 +159,7 @@ export const useGame = create<GameState>()((set) => ({
   setEngine: (engineOn, engineReadyAt) => set({ engineOn, engineReadyAt }),
   setLights: (lightsOn) => set({ lightsOn }),
   setUnderglow: (underglow) => set({ underglow }),
+  setWipers: (wipers) => set({ wipers }),
   setTimeOfDay: (timeOfDay) => set({ timeOfDay }),
   setRaining: (raining) => set({ raining }),
   openDemo: (url, title) => set((s) => ({ demo: { url, title }, demoReturnPanel: s.openPanel, openPanel: "demo" })),

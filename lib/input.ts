@@ -1,3 +1,5 @@
+import { pad } from "@/lib/gamepad";
+
 /**
  * Estado de entrada compartido (teclado, joystick táctil, botones en pantalla).
  * Es un objeto mutable fuera de React para leerlo en cada paso de física sin re-renderizar.
@@ -7,12 +9,18 @@ export interface DriveInput {
   throttle: number;
   /** -1 (derecha) … 1 (izquierda). */
   steer: number;
+  /** Freno de mano (puesto con Espacio, o mantenido con el botón táctil). */
   handbrake: boolean;
+  /** Espacio mantenido: en el aire, acrobacias. */
+  trick: boolean;
   /** Se pone a true un frame cuando se pide reiniciar el coche (R). */
   resetRequested: boolean;
 }
 
-export const input: DriveInput = { throttle: 0, steer: 0, handbrake: false, resetRequested: false };
+export const input: DriveInput = { throttle: 0, steer: 0, handbrake: false, trick: false, resetRequested: false };
+
+/** Freno de mano de palanca: Espacio lo pone y lo quita (no hay que mantenerlo). */
+export const parking = { on: false };
 
 /** Teclas actualmente pulsadas (teclado). */
 export const keys = new Set<string>();
@@ -24,10 +32,10 @@ export const touch = { throttle: 0, steer: 0, handbrake: false, active: false, h
 export const autopilot = { active: false, throttle: 0, steer: 0, handbrake: false };
 
 /** ¿Hay algún control de conducción pulsado por el jugador? */
-export const manualDriving = () => touch.active || ["KeyW", "KeyS", "KeyA", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].some((k) => keys.has(k));
+export const manualDriving = () => touch.active || (pad.active && (Math.abs(pad.throttle) > 0.05 || Math.abs(pad.steer) > 0.05)) || ["KeyW", "KeyS", "KeyA", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].some((k) => keys.has(k));
 
 /** ¿Está sonando el claxon? (tecla B o botón táctil). */
-export const hornPressed = () => keys.has("KeyB") || touch.horn;
+export const hornPressed = () => keys.has("KeyB") || touch.horn || pad.horn;
 
 const FORWARD = ["KeyW", "ArrowUp"];
 const BACK = ["KeyS", "ArrowDown"];
@@ -42,12 +50,15 @@ export function sampleInput(): DriveInput {
     input.throttle = autopilot.throttle;
     input.steer = autopilot.steer;
     input.handbrake = autopilot.handbrake;
+    input.trick = autopilot.handbrake;
     return input;
   }
   const kThrottle = (pressed(FORWARD) ? 1 : 0) - (pressed(BACK) ? 1 : 0);
   const kSteer = (pressed(LEFT) ? 1 : 0) - (pressed(RIGHT) ? 1 : 0);
-  input.throttle = touch.active ? touch.throttle : kThrottle;
-  input.steer = touch.active ? touch.steer : kSteer;
-  input.handbrake = keys.has("Space") || touch.handbrake;
+  // Teclado y control se suman (el teclado manda si se usan los dos); el táctil va aparte.
+  input.throttle = touch.active ? touch.throttle : kThrottle !== 0 ? kThrottle : pad.throttle;
+  input.steer = touch.active ? touch.steer : kSteer !== 0 ? kSteer : pad.steer;
+  input.handbrake = parking.on || touch.handbrake;
+  input.trick = keys.has("Space") || touch.handbrake || pad.trick;
   return input;
 }

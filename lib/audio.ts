@@ -681,6 +681,30 @@ class GameAudio {
     }
   }
 
+  /** Barrido del limpiaparabrisas: roce de goma sobre el cristal (suave, más con el vidrio seco). */
+  wiper(dry: boolean) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noise) return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.playbackRate.value = 0.5;
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.Q.value = dry ? 4 : 1.4;
+    bp.frequency.setValueAtTime(dry ? 900 : 650, now);
+    bp.frequency.linearRampToValueAtTime(dry ? 1300 : 800, now + 0.3);
+    const g = ctx.createGain();
+    const peak = dry ? 0.05 : 0.03;
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(peak, now + 0.08);
+    g.gain.setValueAtTime(peak, now + 0.22);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+    src.connect(bp).connect(g).connect(this.master);
+    src.start(now);
+    src.stop(now + 0.4);
+  }
+
   click() {
     const ctx = this.ctx;
     if (!ctx || !this.master) return;

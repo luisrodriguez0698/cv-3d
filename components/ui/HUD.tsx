@@ -12,6 +12,7 @@ import VehicleToggles, { EngineOffBanner, NoticeToast } from "./VehicleToggles";
 import { AchievementToasts, MissionTracker } from "./Progress";
 import { useIsTouch } from "./TouchControls";
 import MobileHUD from "./MobileHUD";
+import GearBadge from "./GearBadge";
 import StuntPopup from "./StuntPopup";
 import Intro from "./Intro";
 import TourCard, { TourButton } from "./TourCard";
@@ -49,10 +50,20 @@ function InteractPrompt({ isTouch }: { isTouch: boolean }) {
 
 function Speedometer() {
   const speed = useGame((s) => s.speedKmh);
+  const gear = useGame((s) => s.gear);
+  const parked = useGame((s) => s.parkingBrake);
   return (
-    <div className="pointer-events-none flex items-baseline gap-1 rounded-2xl bg-white/90 px-4 py-2 text-ink shadow-lg backdrop-blur">
-      <span className="font-display text-4xl font-bold tabular-nums">{speed}</span>
-      <span className="text-xs font-bold text-ink/50">km/h</span>
+    <div className="pointer-events-none flex items-center gap-3 rounded-2xl bg-white/90 px-4 py-2 text-ink shadow-lg backdrop-blur">
+      {parked && (
+        <span className="flex size-11 items-center justify-center rounded-full border-[3px] border-[#ff4a4a] font-display text-xl font-bold text-[#ff4a4a]" title="Freno de mano puesto (Espacio para quitarlo)" aria-label="Freno de mano puesto">
+          P
+        </span>
+      )}
+      <GearBadge gear={gear} />
+      <p className="flex items-baseline gap-1">
+        <span className="font-display text-4xl font-bold tabular-nums">{speed}</span>
+        <span className="text-xs font-bold text-ink/50">km/h</span>
+      </p>
     </div>
   );
 }
@@ -150,15 +161,43 @@ function TeleportMenu() {
   );
 }
 
+/** Ayuda con un control de Xbox (o compatible) conectado. */
+export function GamepadHelp({ compact = false }: { compact?: boolean }) {
+  const b = (t: string, color?: string) => (
+    <span className="kbd" style={color ? { background: color, color: "white", borderColor: color } : undefined}>
+      {t}
+    </span>
+  );
+  return (
+    <div className={`pointer-events-none rounded-2xl bg-white/90 text-ink shadow-lg backdrop-blur ${compact ? "max-w-xs p-2 text-[10px] leading-5" : "max-w-md p-3 text-xs leading-7"}`}>
+      <p className="font-display font-bold">🎮 Control</p>
+      <p>
+        {b("RT")} acelerar · {b("LT")} frenar / reversa · stick izq. girar · stick der. cámara
+      </p>
+      <p>
+        {b("A", "#2f9e44")} freno de mano (en el aire + stick: acrobacias) · {b("B", "#e03131")} claxon / cerrar · {b("X", "#1c7ed6")} ver info · {b("Y", "#f2a20c")} vista interior
+      </p>
+      <p>
+        {b("LB")}/{b("RB")} bajar / subir marcha · {b("View")} enderezar · {b("☰")} limpiaparabrisas · {b("R3")} centrar cámara · {b("L3")} intermitentes
+      </p>
+      <p>
+        Cruceta: {b("↑")} luces · {b("↓")} 2H/4H/4L · {b("←")}/{b("→")} direccionales
+      </p>
+    </div>
+  );
+}
+
 export function ControlsHelp({ visible }: { visible: boolean }) {
   // Durante el recorrido guiado nadie conduce: se oculta para no tapar la tarjeta de la parada.
   const touring = useTour((s) => s.active);
+  const gamepad = useGame((s) => s.gamepad);
   if (!visible || touring) return null;
+  if (gamepad) return <GamepadHelp />;
   return (
     <div className="pointer-events-none max-w-md rounded-2xl bg-white/90 p-3 text-xs leading-7 text-ink shadow-lg backdrop-blur">
       <p>
         <span className="kbd">W</span> <span className="kbd">S</span> acelerar / frenar · <span className="kbd">A</span> <span className="kbd">D</span> girar ·{" "}
-        <span className="kbd">Espacio</span> derrapar · en el aire <span className="kbd">Espacio</span>+<span className="kbd">A</span>/<span className="kbd">D</span> giro, +<span className="kbd">W</span>/<span className="kbd">S</span> mortal
+        <span className="kbd">Espacio</span> freno de mano (pone / quita) · en el aire <span className="kbd">Espacio</span>+<span className="kbd">A</span>/<span className="kbd">D</span> giro, +<span className="kbd">W</span>/<span className="kbd">S</span> mortal
       </p>
       <p>
         <span className="kbd">E</span> ver info · <span className="kbd">R</span> enderezar · <span className="kbd">H</span> ocultar ayuda
@@ -167,7 +206,7 @@ export function ControlsHelp({ visible }: { visible: boolean }) {
         🖱️ Arrastra: cámara · Rueda: zoom · <span className="kbd">C</span> centrar · <span className="kbd">B</span> claxon · <span className="kbd">M</span> sonido
       </p>
       <p>
-        <span className="kbd">I</span> motor · <span className="kbd">L</span> luces · <span className="kbd">Z</span> <span className="kbd">X</span> direccionales · <span className="kbd">Q</span> intermitentes · <span className="kbd">V</span> vista interior · <span className="kbd">G</span> 2H/4H/4L · <span className="kbd">K</span> caja auto/estándar · <span className="kbd">Shift</span>/<span className="kbd">F</span> subir/bajar marcha · <span className="kbd">N</span> día / noche · <span className="kbd">U</span> luz inferior · <span className="kbd">T</span> lluvia
+        <span className="kbd">I</span> motor · <span className="kbd">L</span> luces · <span className="kbd">Z</span> <span className="kbd">X</span> direccionales · <span className="kbd">Q</span> intermitentes · <span className="kbd">V</span> vista interior · <span className="kbd">G</span> 2H/4H/4L · <span className="kbd">K</span> caja auto/estándar · <span className="kbd">Shift</span>/<span className="kbd">F</span> subir/bajar marcha · <span className="kbd">N</span> día / noche · <span className="kbd">U</span> luz inferior · <span className="kbd">T</span> lluvia · <span className="kbd">O</span> limpiaparabrisas
       </p>
     </div>
   );

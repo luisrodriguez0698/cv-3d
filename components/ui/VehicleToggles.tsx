@@ -1,7 +1,7 @@
 "use client";
 
 import { useGame } from "@/store/useGame";
-import { UNDERGLOW_COLORS, cycleDriveMode, cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleHazards, toggleLights, toggleRain, toggleTransmission } from "@/lib/vehicle";
+import { UNDERGLOW_COLORS, cycleDriveMode, cycleWipers, cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleHazards, toggleLights, toggleRain, toggleTransmission } from "@/lib/vehicle";
 import { TIME_LABEL } from "@/lib/environment";
 
 /** Botones de motor y luces (también teclas I y L). */
@@ -14,6 +14,7 @@ export default function VehicleToggles() {
   const raining = useGame((s) => s.raining);
   const transmission = useGame((s) => s.transmission);
   const driveMode = useGame((s) => s.driveMode);
+  const wipers = useGame((s) => s.wipers);
   const ugColor = UNDERGLOW_COLORS[underglow] ?? null;
   const nextTime = TIME_LABEL[((timeOfDay + 1) % 3) as 0 | 1 | 2];
   const base = "pointer-events-auto grid size-9 place-items-center rounded-full text-base shadow-lg backdrop-blur transition-colors";
@@ -95,6 +96,22 @@ export default function VehicleToggles() {
         className={`${base} ${raining ? "bg-sky text-white" : "bg-white/90"}`}
       >
         {raining ? "⛈️" : "☔"}
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          cycleWipers();
+          e.currentTarget.blur();
+        }}
+        aria-label={`Limpiaparabrisas: ${["apagado", "lento", "rápido"][wipers]} · cambiar (O)`}
+        title={`Limpiaparabrisas: ${["apagado", "lento", "rápido"][wipers]} · cambiar (O)`}
+        className={`${base} relative ${wipers ? "bg-sky text-white" : "bg-white/90 text-ink"}`}
+      >
+        <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+          <path d="M3 18a9 9 0 0 1 18 0" opacity=".45" />
+          <path d="M12 18 6 9" className={wipers ? "origin-[12px_18px] motion-safe:animate-[wipe_1.2s_ease-in-out_infinite]" : ""} />
+        </svg>
+        {wipers === 2 && <span className="absolute -right-0.5 -top-0.5 rounded-full bg-ink px-1 text-[8px] font-bold text-white">2</span>}
       </button>
       <button
         type="button"

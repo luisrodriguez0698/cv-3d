@@ -9,6 +9,7 @@ import TouchControls from "@/components/ui/TouchControls";
 import DemoViewer from "@/components/ui/DemoViewer";
 import MobileGate from "@/components/ui/MobileGate";
 import Tutorial, { TUTORIAL_ID, closeTutorial, useFirstTimeTutorial } from "@/components/ui/Tutorial";
+import { useGamepad } from "@/hooks/useGamepad";
 import { useKeyboard } from "@/hooks/useKeyboard";
 import { useGame, type Quality } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
@@ -19,7 +20,7 @@ import * as terrain from "@/lib/terrain";
 import { ensureCanvasFont } from "@/lib/canvasTexture";
 import { cameraControl, recenterCamera, toggleCockpit } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
-import { cycleTimeOfDay, cycleUnderglow, toggleEngine, cycleDriveMode, shift, toggleBlinker, toggleHazards, toggleLights, toggleTransmission, toggleRain } from "@/lib/vehicle";
+import { cycleTimeOfDay, cycleUnderglow, toggleEngine, cycleDriveMode, shift, toggleBlinker, toggleHazards, toggleLights, toggleParkingBrake, cycleWipers, toggleTransmission, toggleRain } from "@/lib/vehicle";
 import { useProgress } from "@/store/useProgress";
 import { TOKENS } from "@/lib/tokens";
 import { skidDebug } from "@/lib/fxState";
@@ -74,6 +75,8 @@ export default function DriveClient() {
     if (code === "KeyQ" && game.phase === "playing") toggleHazards();
     if (code === "KeyZ" && game.phase === "playing") toggleBlinker(1);
     if (code === "KeyX" && game.phase === "playing") toggleBlinker(-1);
+    if (code === "Space" && game.phase === "playing" && !game.openPanel && !game.photoMode) toggleParkingBrake();
+    if (code === "KeyO" && game.phase === "playing") cycleWipers();
     if (code === "KeyV" && game.phase === "playing" && !game.photoMode) toggleCockpit();
     if ((code === "ShiftLeft" || code === "ShiftRight") && game.phase === "playing" && !game.openPanel) shift(1);
     if (code === "KeyF" && game.phase === "playing" && !game.openPanel) shift(-1);
@@ -107,6 +110,7 @@ export default function DriveClient() {
     }
   }, []);
   useKeyboard(onKey);
+  useGamepad(onKey);
   useFirstTimeTutorial();
 
   // Progreso: cargar lo guardado y marcar cada zona al abrir uno de sus paneles.
