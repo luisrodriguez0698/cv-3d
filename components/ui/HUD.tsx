@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { setHelp, useHelpPanel } from "@/lib/helpPanel";
 import { useGame } from "@/store/useGame";
 import { ZONES, zoneById } from "@/lib/world";
 import { interactableById } from "@/lib/zones";
@@ -20,7 +21,7 @@ import GearBadge from "./GearBadge";
 import PedalMeter from "./PedalMeter";
 import StuntPopup from "./StuntPopup";
 import Intro from "./Intro";
-import TourCard, { TourButton } from "./TourCard";
+import TourCard from "./TourCard";
 import RallyHUD from "./RallyHUD";
 import PhotoMode, { PhotoButton } from "./PhotoMode";
 import { useTour } from "@/store/useTour";
@@ -120,61 +121,85 @@ function ZonePill() {
   );
 }
 
+/** Cierra un menú desplegable al hacer clic fuera o pulsar Escape. */
+function useDropdown() {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => e.code === "Escape" && setOpen(false);
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("keydown", key);
+    };
+  }, [open]);
+  return { open, setOpen, ref };
+}
+
+const chip = "pointer-events-auto flex h-9 items-center gap-1.5 rounded-full px-3.5 text-sm font-bold shadow-lg backdrop-blur transition hover:-translate-y-0.5";
+
+/** Luces, motor, clima, caja y tracción: plegados en un solo botón. */
+function VehicleDock() {
+  const { open, setOpen, ref } = useDropdown();
+  const driveMode = useGame((s) => s.driveMode);
+  const transmission = useGame((s) => s.transmission);
+  return (
+    <div ref={ref} className="relative">
+      <button type="button" onClick={(e) => { setOpen(!open); e.currentTarget.blur(); }} aria-expanded={open} className={`${chip} ${open ? "bg-ink text-cream" : "bg-white/90 text-ink"}`} title="Motor, luces, clima, caja y tracción">
+        🚙 <span>Vehículo</span>
+        <span className={`rounded-md px-1 text-[10px] ${open ? "bg-white/15" : "bg-ink/10"}`}>
+          {transmission === "auto" ? "AT" : "MT"} · {driveMode}
+        </span>
+        <span className="text-xs opacity-60">{open ? "▴" : "▾"}</span>
+      </button>
+      {open && (
+        <div className="pointer-events-auto absolute top-full left-0 z-30 mt-2 w-max rounded-2xl bg-white/95 p-3 text-ink shadow-2xl ring-1 ring-ink/10 backdrop-blur">
+          <p className="mb-2 text-[11px] font-bold tracking-wider text-ink/50 uppercase">Vehículo y clima</p>
+          <div className="grid grid-cols-5 gap-2">
+            <VehicleToggles />
+          </div>
+          <p className="mt-2 text-[11px] text-ink/50">Pasa el cursor sobre cada botón para ver su tecla.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const PLACES = [...ZONES.map((z) => ({ id: z.id as string, label: `${z.emoji} ${z.name}`, color: z.color })), { id: "sierra", label: "⛰️ Sierra", color: "#6d4527" }, { id: "desierto", label: "🏜️ Desierto", color: "#e0a64a" }];
+
+/** Ir a una zona: lista desplegable para no llenar la pantalla de botones. */
 function TeleportMenu() {
   const teleport = useGame((s) => s.teleport);
-  // En pantallas pequeñas el menú se pliega tras un botón para no tapar la vista.
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, ref } = useDropdown();
   return (
-    <nav aria-label="Ir a una zona" className="flex flex-col items-end gap-1.5">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="rounded-full bg-white/90 px-3 py-1.5 text-xs font-bold text-ink shadow sm:hidden"
-      >
-        🗺️ Zonas {open ? "▴" : "▾"}
+    <nav ref={ref} aria-label="Ir a una zona" className="relative">
+      <button type="button" onClick={(e) => { setOpen(!open); e.currentTarget.blur(); }} aria-expanded={open} className={`${chip} ${open ? "bg-ink text-cream" : "bg-white/90 text-ink"}`}>
+        🗺️ Ir a… <span className="text-xs opacity-60">{open ? "▴" : "▾"}</span>
       </button>
-      <div className={`${open ? "flex" : "hidden"} flex-col items-end gap-1.5 sm:flex sm:flex-row sm:flex-wrap sm:justify-end`}>
-      {ZONES.map((z) => (
-        <button
-          key={z.id}
-          type="button"
-          onClick={(e) => {
-            teleport(z.id);
-            setOpen(false);
-            e.currentTarget.blur();
-          }}
-          className="rounded-full bg-white/85 px-3 py-1 text-xs font-bold text-ink shadow transition hover:-translate-y-0.5 hover:bg-white"
-          style={{ borderBottom: `3px solid ${z.color}` }}
-        >
-          {z.emoji} {z.name}
-        </button>
-      ))}
-      <button
-        type="button"
-        onClick={(e) => {
-          teleport("sierra");
-          setOpen(false);
-          e.currentTarget.blur();
-        }}
-        className="rounded-full bg-white/85 px-3 py-1 text-xs font-bold text-ink shadow transition hover:-translate-y-0.5 hover:bg-white"
-        style={{ borderBottom: "3px solid #6d4527" }}
-      >
-        ⛰️ Sierra
-      </button>
-      <button
-        type="button"
-        onClick={(e) => {
-          teleport("desierto");
-          setOpen(false);
-          e.currentTarget.blur();
-        }}
-        className="rounded-full bg-white/85 px-3 py-1 text-xs font-bold text-ink shadow transition hover:-translate-y-0.5 hover:bg-white"
-        style={{ borderBottom: "3px solid #e0a64a" }}
-      >
-        🏜️ Desierto
-      </button>
-      </div>
+      {open && (
+        <div className="absolute top-full right-0 z-30 mt-2 flex w-48 flex-col gap-1 rounded-2xl bg-white/95 p-2 shadow-2xl ring-1 ring-ink/10 backdrop-blur">
+          {PLACES.map((z) => (
+            <button
+              key={z.id}
+              type="button"
+              onClick={(e) => {
+                teleport(z.id as Parameters<typeof teleport>[0]);
+                setOpen(false);
+                e.currentTarget.blur();
+              }}
+              className="rounded-xl px-3 py-1.5 text-left text-sm font-bold text-ink transition hover:bg-ink/5"
+              style={{ borderLeft: `4px solid ${z.color}` }}
+            >
+              {z.label}
+            </button>
+          ))}
+        </div>
+      )}
     </nav>
   );
 }
@@ -205,32 +230,95 @@ export function GamepadHelp({ compact = false }: { compact?: boolean }) {
   );
 }
 
-export function ControlsHelp({ visible }: { visible: boolean }) {
-  // Durante el recorrido guiado nadie conduce: se oculta para no tapar la tarjeta de la parada.
-  const touring = useTour((s) => s.active);
-  const gamepad = useGame((s) => s.gamepad);
-  if (!visible || touring) return null;
-  if (gamepad) return <GamepadHelp />;
+const K = ({ children }: { children: React.ReactNode }) => <span className="kbd">{children}</span>;
+
+function HelpGroup({ title, rows }: { title: string; rows: [React.ReactNode, string][] }) {
   return (
-    <div className="pointer-events-none max-w-md rounded-2xl bg-white/90 p-3 text-xs leading-7 text-ink shadow-lg backdrop-blur">
-      <p>
-        <span className="kbd">W</span> <span className="kbd">S</span> acelerar / frenar (mantén para más) · <span className="kbd">A</span> <span className="kbd">D</span> girar ·{" "}
-        <span className="kbd">Espacio</span> freno de mano (pone / quita) · en el aire <span className="kbd">Espacio</span>+<span className="kbd">A</span>/<span className="kbd">D</span> giro, +<span className="kbd">W</span>/<span className="kbd">S</span> mortal
-      </p>
-      <p>
-        <span className="kbd">E</span> ver info · <span className="kbd">R</span> enderezar · <span className="kbd">H</span> ocultar ayuda
-      </p>
-      <p>
-        🖱️ Arrastra: cámara · Rueda: zoom · <span className="kbd">C</span> centrar · <span className="kbd">B</span> claxon · <span className="kbd">M</span> sonido
-      </p>
-      <p>
-        <span className="kbd">I</span> motor · <span className="kbd">L</span> luces · <span className="kbd">Z</span> <span className="kbd">X</span> direccionales · <span className="kbd">Q</span> intermitentes · <span className="kbd">V</span> vista interior · <span className="kbd">G</span> 2H/4H/4L · <span className="kbd">K</span> caja auto/estándar · <span className="kbd">Shift</span>/<span className="kbd">F</span> subir/bajar marcha · <span className="kbd">N</span> día / noche · <span className="kbd">U</span> luz inferior · <span className="kbd">T</span> lluvia · <span className="kbd">O</span> limpiaparabrisas
-      </p>
+    <div>
+      <p className="mb-1 text-[10px] font-bold tracking-wider text-ink/45 uppercase">{title}</p>
+      <ul className="space-y-0.5">
+        {rows.map(([keys, what], i) => (
+          <li key={i} className="flex items-center justify-between gap-3">
+            <span className="text-ink/75">{what}</span>
+            <span className="flex shrink-0 gap-0.5">{keys}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
 
-export default function HUD({ helpVisible }: { helpVisible: boolean }) {
+/** Ayuda de controles: tarjeta por grupos que se pliega a un botón (tecla H). */
+export function ControlsHelp() {
+  // Durante el recorrido guiado nadie conduce: se oculta para no tapar la tarjeta de la parada.
+  const touring = useTour((s) => s.active);
+  const gamepad = useGame((s) => s.gamepad);
+  const open = useHelpPanel((s) => s.open);
+  if (touring) return null;
+  if (!open) {
+    return (
+      <button type="button" onClick={(e) => { setHelp(true); e.currentTarget.blur(); }} className={`${chip} bg-white/90 text-ink`} title="Ver controles (H)">
+        {gamepad ? "🎮" : "⌨️"} Controles <K>H</K>
+      </button>
+    );
+  }
+  return (
+    <div className="pointer-events-auto relative rounded-2xl bg-white/92 p-3 pr-4 text-xs text-ink shadow-lg backdrop-blur">
+      <button type="button" onClick={(e) => { setHelp(false); e.currentTarget.blur(); }} className="absolute top-2 right-2 grid size-6 place-items-center rounded-full bg-ink/5 text-[11px] font-bold hover:bg-ink/10" aria-label="Ocultar controles (H)" title="Ocultar (H)">
+        ✕
+      </button>
+      {gamepad ? (
+        <div className="[&>div]:p-0 [&>div]:shadow-none">
+          <GamepadHelp />
+        </div>
+      ) : (
+        <>
+          <p className="mb-2 font-display text-sm font-bold">⌨️ Controles</p>
+          <div className="grid w-[min(560px,46vw)] grid-cols-3 gap-x-5 gap-y-2">
+            <HelpGroup
+              title="Manejo"
+              rows={[
+                [<><K>W</K><K>S</K></>, "Acelerar / frenar"],
+                [<><K>A</K><K>D</K></>, "Girar"],
+                [<K>Espacio</K>, "Freno de mano"],
+                [<K>R</K>, "Enderezar"],
+                [<K>B</K>, "Claxon"],
+                [<><K>Espacio</K><K>A</K></>, "Giro en el aire"],
+              ]}
+            />
+            <HelpGroup
+              title="Vehículo"
+              rows={[
+                [<K>I</K>, "Motor"],
+                [<K>L</K>, "Luces"],
+                [<><K>Z</K><K>X</K></>, "Direccionales"],
+                [<K>Q</K>, "Intermitentes"],
+                [<K>G</K>, "2H / 4H / 4L"],
+                [<K>K</K>, "Caja auto / estándar"],
+                [<><K>Shift</K><K>F</K></>, "Subir / bajar marcha"],
+              ]}
+            />
+            <HelpGroup
+              title="Cámara y mundo"
+              rows={[
+                [<K>🖱️</K>, "Arrastra: cámara"],
+                [<K>C</K>, "Centrar cámara"],
+                [<K>V</K>, "Vista interior"],
+                [<K>E</K>, "Ver info"],
+                [<K>N</K>, "Día / noche"],
+                [<K>T</K>, "Lluvia"],
+                [<><K>U</K><K>O</K></>, "Luz inferior · limpia"],
+                [<K>M</K>, "Sonido"],
+              ]}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export default function HUD() {
   const phase = useGame((s) => s.phase);
   const upsideDown = useGame((s) => s.upsideDown);
   const destroyed = useGame((s) => s.destroyed);
@@ -292,29 +380,30 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
       <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col items-start gap-3">
           <div className="pointer-events-auto flex items-center gap-2">
-            <Link href="/" className="rounded-full bg-ink/80 px-3 py-1.5 text-sm font-bold text-cream shadow-lg backdrop-blur hover:bg-ink">
-              ← Salir
+            <Link href="/" className={`${chip} bg-ink/80 text-cream hover:bg-ink`} title="Salir del juego">
+              ←
             </Link>
             {!arena && <ZonePill />}
+            <span className="mx-0.5 h-6 w-px bg-white/40" aria-hidden />
+            <PlayButton className="h-9" />
+            <MultiplayerButton />
+            <span className="mx-0.5 h-6 w-px bg-white/40" aria-hidden />
+            <VehicleDock />
             <SoundToggle />
             <PhotoButton className="size-9 text-base" />
-            <VehicleToggles />
-            <PlayButton />
-            {!arena && <TourButton />}
-            <MultiplayerButton />
           </div>
           <div className="hidden sm:block">
             <Minimap />
           </div>
           {!arena && <MissionTracker />}
         </div>
-        <div className="pointer-events-auto flex max-w-[60vw] flex-col items-end gap-2">
-          <Link href="/cv" className="rounded-full bg-coral px-3 py-1.5 text-sm font-bold whitespace-nowrap text-white shadow-lg">
+        <div className="pointer-events-auto flex items-center gap-2">
+          <Link href="/cv" className={`${chip} bg-coral whitespace-nowrap text-white`}>
             CV clásico
           </Link>
           {cv.profile.cvPdf && (
-            <a href={cv.profile.cvPdf} download className="rounded-full bg-white/90 px-3 py-1.5 text-sm font-bold whitespace-nowrap text-ink shadow-lg hover:bg-white" title="Descargar mi CV en PDF">
-              📄 Descargar CV
+            <a href={cv.profile.cvPdf} download className={`${chip} bg-white/90 whitespace-nowrap text-ink hover:bg-white`} title="Descargar mi CV en PDF">
+              📄 PDF
             </a>
           )}
           {!arena && <TeleportMenu />}
@@ -324,7 +413,7 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
       {overlays}
 
       <div className="absolute inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] flex items-end justify-between gap-4">
-        <ControlsHelp visible={helpVisible} />
+        <ControlsHelp />
         <div className="flex items-end gap-2">
           <HealthBar />
           <Speedometer />

@@ -6,7 +6,7 @@ import { carState } from "@/lib/carState";
 import { onMPEvent, profileExtra, sendProfile, sendRace, useMP, type MPEvent } from "@/lib/multiplayer";
 import { useGame } from "@/store/useGame";
 import { applyEnv, currentEnv, envLock, randomEnv, type Env } from "@/lib/envSync";
-import { ARENA, ARENA_TRACK_IDS, arenaTracks, ensureArena, type ArenaTrack, type ArenaTrackId } from "@/lib/arena";
+import { ARENA, ARENA_TRACK_IDS, arenaStatus, arenaTracks, ensureArena, type ArenaTrack, type ArenaTrackId } from "@/lib/arena";
 import { VEHICLE_TYPES, type VehicleType } from "@/lib/garage";
 import { useWorldMode } from "@/lib/worldMode";
 import { cameraControl } from "@/lib/cameraControl";
@@ -38,7 +38,7 @@ export interface RaceConfig {
   /** Coches fantasma: sin choques entre jugadores en toda la carrera. */
   ghost: boolean;
 }
-export type RaceStage = "off" | "lobby" | "countdown" | "running" | "results" | "vote";
+export type RaceStage = "off" | "lobby" | "loading" | "countdown" | "running" | "results" | "vote";
 export type Vote = TrackId | "random";
 
 export interface Progress {
@@ -49,6 +49,8 @@ export interface Progress {
   finished: number | null;
 }
 
+/** Máximo que se espera a que todos carguen la pista antes de dar la salida igualmente. */
+export const LOAD_TIMEOUT = 25;
 /** Segundos de la cuenta regresiva. */
 export const RACE_COUNTDOWN = 4;
 /** Tras llegar el primero, segundos que tienen los demás para terminar. */
@@ -89,6 +91,10 @@ interface RaceState {
   phaseEndsAt: number;
   /** Récord propio batido en esta carrera. */
   newBest: boolean;
+  /** Pilotos que ya cargaron la pista (pantalla de carga). */
+  loaded: Record<string, boolean>;
+  /** performance.now() en que empezó la carga. */
+  loadStart: number;
 }
 
 const DEFAULT_CONFIG: RaceConfig = { track: "bosque", laps: 2, damage: "arcade", ghost: false };
@@ -112,6 +118,8 @@ export const useRace = create<RaceState>(() => ({
   votes: {},
   phaseEndsAt: 0,
   newBest: false,
+  loaded: {},
+  loadStart: 0,
 }));
 
 /** Reloj en vivo (s), sin re-renderizar React. */
@@ -160,18 +168,12 @@ function send(d: Record<string, unknown>) {
 
 // ── Acciones ────────────────────────────────────────────────────
 
-/** Pre-calcula el mapa de carreras sin trabar la interfaz justo al dar la salida. */
-function prewarm() {
-  setTimeout(() => ensureArena(), 60);
-}
-
 /** Abre el lobby. En solitario es la contrarreloj; en sala, el anfitrión lo abre para todos. */
 export function openLobby(solo = false) {
   const st = useRace.getState();
-  if (st.stage === "countdown" || st.stage === "running") return;
+  if (st.stage === "loading" || st.stage === "countdown" || st.stage === "running") return;
   const myCar = st.raceCar ?? useMP.getState().car.type;
   useRace.setState({ stage: "lobby", solo, ready: {}, myCar, cars: { [me()]: myCar } });
-  prewarm();
   if (solo) return;
   if (isHost()) sendRace({ k: "lobby", config: st.config });
   else sendRace({ k: "hello" });
@@ -294,7 +296,8 @@ export function gridSlot(track: Track, i: number): { position: [number, number, 
   return { position: [x, heightAt(x, z) + 1.5, z], yaw };
 }
 
-function beginCountdown(grid: string[], config: RaceConfig, env: Env | undefined, cars: Record<string, VehicleType>) {
+/** Salida recibida: pantalla de carga → montar la pista → colocar el coche → avisar "cargado". */
+function beginLoading(grid: string[], config: RaceConfig, env: Env | undefined, cars: Record<string, VehicleType>) {
   const mine = me();
   const s = useRace.getState();
   if (!grid.includes(mine)) {
@@ -305,30 +308,54 @@ function beginCountdown(grid: string[], config: RaceConfig, env: Env | undefined
     }
     return;
   }
-  if (env) {
-    if (!worldEnv) worldEnv = currentEnv();
-    envLock.race = true;
-    applyEnv(env);
-  }
-  const first = enterArena();
-  const track = TRACKS[config.track];
-  const slot = gridSlot(track, Math.max(0, grid.indexOf(mine)));
-  setRaceCar(cars[mine] ?? s.myCar);
-  carState.placeRequest = { ...slot, repair: true };
-  carState.frozen = true;
-  carState.respawnPoint = slot;
-  carState.noDamage = config.damage === "off";
-  carState.respawnDelay = config.damage === "arcade" ? 1.5 : null;
-  cameraControl.drone.active = false;
-  cameraControl.drone.target = null;
-  cameraControl.mode = "chase";
-  cameraControl.recenterNow = true;
+  const token = ++loadToken;
   const progress: Record<string, Progress> = {};
   for (const id of grid) progress[id] = { lap: 1, cp: 0, t: 0, finished: null };
-  // La primera vez se deja un poco más de margen: el mapa se está montando.
-  const wait = (RACE_COUNTDOWN + (first ? 2 : 0)) * 1000;
-  useRace.setState({ stage: "countdown", config, grid, cars: { ...s.cars, ...cars }, goAt: performance.now() + wait, progress, next: 0, lap: 1, results: [], firstFinishAt: null, env: env ?? null, votes: {}, newBest: false });
+  cameraControl.drone.active = false;
+  cameraControl.drone.target = null;
+  carState.frozen = true;
+  useRace.setState({ stage: "loading", config, grid, cars: { ...s.cars, ...cars }, loaded: {}, loadStart: performance.now(), progress, next: 0, lap: 1, results: [], firstFinishAt: null, env: env ?? null, votes: {}, newBest: false });
   raceClock.time = 0;
+  // Dejar que se pinte la pantalla de carga antes del trabajo pesado.
+  setTimeout(() => {
+    if (token !== loadToken || useRace.getState().stage !== "loading") return;
+    if (env) {
+      if (!worldEnv) worldEnv = currentEnv();
+      envLock.race = true;
+      applyEnv(env);
+    }
+    setRaceCar(cars[mine] ?? s.myCar);
+    enterArena();
+    const slot = gridSlot(TRACKS[config.track], Math.max(0, grid.indexOf(mine)));
+    carState.respawnPoint = slot;
+    carState.noDamage = config.damage === "off";
+    carState.respawnDelay = config.damage === "arcade" ? 1.5 : null;
+    cameraControl.mode = "chase";
+    // Esperar a que la física del suelo exista y a que se compilen los materiales (unos cuadros).
+    let frames = 0;
+    const wait = () => {
+      if (token !== loadToken || useRace.getState().stage === "off") return;
+      // Mientras tanto el coche se mantiene en su sitio de salida.
+      carState.placeRequest = { ...slot, repair: true };
+      if (arenaStatus.physicsFor === config.track) frames++;
+      if (frames < 20) {
+        requestAnimationFrame(wait);
+        return;
+      }
+      cameraControl.recenterNow = true;
+      send({ k: "loaded" });
+    };
+    requestAnimationFrame(wait);
+  }, 120);
+}
+let loadToken = 0;
+
+/** El anfitrión da la salida: cuenta regresiva para todos a la vez. */
+function beginCountdown() {
+  const s = useRace.getState();
+  if (s.stage !== "loading") return;
+  useRace.setState({ stage: "countdown", goAt: performance.now() + RACE_COUNTDOWN * 1000 });
+  carState.frozen = true;
 }
 
 /** Checkpoint propio pasado (lo llama RaceDriver). */
@@ -420,7 +447,11 @@ function resolveVote() {
 /** Cada medio segundo (RaceDriver): fin de carrera, paso a votación y recuento. */
 export function raceTick() {
   const s = useRace.getState();
-  if (s.stage === "running") finishCheck();
+  if (s.stage === "loading" && isHost()) {
+    const ids = sessionIds();
+    const all = ids.every((id) => s.loaded[id]);
+    if ((all && s.loaded[me()]) || performance.now() - s.loadStart > LOAD_TIMEOUT * 1000) send({ k: "go" });
+  } else if (s.stage === "running") finishCheck();
   else if (s.stage === "results" && !s.solo && performance.now() > s.phaseEndsAt) {
     if (isHost()) send({ k: "voteopen" });
     else enterVote();
@@ -475,13 +506,11 @@ function handle(e: MPEvent, local = false) {
       if (!e.host || !d.config) return;
       if (s.stage !== "off" && s.stage !== "lobby") return;
       useRace.setState({ stage: "lobby", config: d.config, ready: {}, myCar: s.raceCar ?? useMP.getState().car.type });
-      prewarm();
-      return;
+          return;
     case "invite":
       if (!e.host || !d.config || d.to !== useMP.getState().selfId || s.stage !== "off") return;
       useRace.setState({ stage: "lobby", config: d.config, ready: {}, myCar: useMP.getState().car.type });
-      prewarm();
-      useGame.getState().showNotice("🏁 Se está armando una carrera: elige vehículo y márcate como listo", 3500);
+          useGame.getState().showNotice("🏁 Se está armando una carrera: elige vehículo y márcate como listo", 3500);
       return;
     case "cfg":
       if (e.host && d.config && validTrack(d.config.track)) useRace.setState({ config: d.config });
@@ -497,9 +526,9 @@ function handle(e: MPEvent, local = false) {
       return;
     case "start": {
       if (!e.host || !d.grid || !d.config || !validTrack(d.config.track)) return;
-      if (s.stage === "countdown" || s.stage === "running" || s.stage === "off") return;
+      if (s.stage === "loading" || s.stage === "countdown" || s.stage === "running" || s.stage === "off") return;
       const env = d.env && (d.env.tod === 0 || d.env.tod === 1 || d.env.tod === 2) ? ({ tod: d.env.tod, rain: !!d.env.rain } as Env) : undefined;
-      beginCountdown(d.grid, d.config, env, cleanCars(d.cars));
+      beginLoading(d.grid, d.config, env, cleanCars(d.cars));
       return;
     }
     case "end":
@@ -525,6 +554,12 @@ function handle(e: MPEvent, local = false) {
       finishCheck();
       return;
     }
+    case "loaded":
+      useRace.setState({ loaded: { ...s.loaded, [e.id]: true } });
+      return;
+    case "go":
+      if (e.host) beginCountdown();
+      return;
     case "voteopen":
       if (e.host) enterVote();
       return;

@@ -24,9 +24,23 @@ const GATE_HALF = 7;
 function RaceDriver() {
   const lastBeep = useRef(99);
   const endTick = useRef(0);
+  const fallTimer = useRef(0);
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.1);
     const s = useRace.getState();
+    if (s.stage === "loading") carState.frozen = true;
+    // Red de seguridad: si el coche acabó bajo el suelo (o cayó al vacío), vuelve al último checkpoint.
+    if ((s.stage === "countdown" || s.stage === "running") && carState.respawnPoint) {
+      const p = carState.position;
+      if (p.y < heightAt(p.x, p.z) - 4 || p.y < -60) {
+        fallTimer.current += dt;
+        if (fallTimer.current > 0.4) {
+          fallTimer.current = 0;
+          carState.placeRequest = { ...carState.respawnPoint };
+          useGame.getState().showNotice("↩️ De vuelta a la pista", 1500);
+        }
+      } else fallTimer.current = 0;
+    }
     if (s.stage === "countdown") {
       carState.frozen = true;
       const left = (s.goAt - performance.now()) / 1000;

@@ -31,7 +31,7 @@ export default function Effects() {
       <SunDisc onReady={setSun} />
       <EffectComposer multisampling={0}>
         <N8AO halfRes aoRadius={2.5} intensity={1.6} distanceFalloff={1} quality="performance" />
-        {sun ? <GodRays sun={sun} samples={40} density={0.94} decay={0.93} weight={0.28} exposure={0.42} clampMax={1} blur kernelSize={KernelSize.SMALL} /> : <></>}
+        {sun ? <GodRays sun={sun} samples={26} density={0.94} decay={0.93} weight={0.28} exposure={0.42} clampMax={1} blur kernelSize={KernelSize.SMALL} /> : <></>}
         <Bloom mipmapBlur intensity={0.55} luminanceThreshold={0.95} luminanceSmoothing={0.2} radius={0.7} />
         <ToneMapping mode={ToneMappingMode.NEUTRAL} />
         <Vignette offset={0.28} darkness={0.55} />

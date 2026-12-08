@@ -197,7 +197,7 @@ function Garage() {
   const setColor = useMP((s) => s.setColor);
   const setName = useMP((s) => s.setName);
   const set = (patch: Partial<CarConfig>) => setCar(patch);
-  const racing = useRace((s) => s.stage === "countdown" || s.stage === "running");
+  const racing = useRace((s) => s.stage === "loading" || s.stage === "countdown" || s.stage === "running");
   return (
     <div>
       <Label>Vehículo</Label>

@@ -237,7 +237,7 @@ export default function TouchControls() {
   // Menú de juego, garaje, sala, lobby o resultados: tapan la pantalla y los botones estorban.
   const menuOpen = useMenu((s) => s.open);
   const roomOpen = useMP((s) => s.panelOpen);
-  const raceOverlay = useRace((s) => s.stage === "lobby" || s.stage === "results" || s.stage === "vote");
+  const raceOverlay = useRace((s) => s.stage === "lobby" || s.stage === "loading" || s.stage === "results" || s.stage === "vote");
   const covered = !!openPanel || menuOpen || roomOpen || raceOverlay;
 
   // Soltar todo si los controles desaparecen (panel abierto, etc.).

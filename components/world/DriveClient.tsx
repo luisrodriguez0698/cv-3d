@@ -5,6 +5,7 @@ import { setVoiceVolume, useVoice, voicePeers } from "@/lib/voice";
 import { useSettings } from "@/lib/settings";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
+import { toggleHelp } from "@/lib/helpPanel";
 import HUD from "@/components/ui/HUD";
 import LoadingScreen from "@/components/ui/LoadingScreen";
 import Panel, { stepPanel } from "@/components/ui/Panel";
@@ -49,7 +50,6 @@ function detectQuality(): Quality {
 }
 
 export default function DriveClient() {
-  const [helpVisible, setHelpVisible] = useState(true);
   const [ready, setReady] = useState(false);
 
   // Ajustes: volúmenes y calidad gráfica fija (si no es automática).
@@ -96,7 +96,7 @@ export default function DriveClient() {
       return;
     }
     if (mp.panelOpen) return; // con el panel de la sala abierto, el teclado es suyo
-    if (code === "KeyH") setHelpVisible((v) => !v);
+    if (code === "KeyH") toggleHelp();
     if (code === "KeyC") recenterCamera();
     if (code === "KeyM") gameAudio.setMuted(!gameAudio.muted);
     if (code === "KeyI" && game.phase === "playing") toggleEngine();
@@ -179,7 +179,7 @@ export default function DriveClient() {
   return (
     <div className="game-root bg-ink">
       {ready && <Experience />}
-      <HUD helpVisible={helpVisible} />
+      <HUD />
       <TouchControls />
       <Panel />
       <DemoViewer />

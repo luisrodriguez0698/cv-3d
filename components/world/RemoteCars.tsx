@@ -208,7 +208,7 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     else if (ghost.current && gap > 7) ghost.current = false;
     // Carrera: fantasmas en la parrilla, los primeros segundos y, si así se eligió, toda la carrera.
     const race = useRace.getState();
-    const raceGhost = race.stage === "countdown" || (race.stage === "running" && (race.config.ghost || raceClock.time < 5));
+    const raceGhost = race.stage === "loading" || race.stage === "countdown" || (race.stage === "running" && (race.config.ghost || raceClock.time < 5));
     const col = collider.current;
     const want = ghost.current || raceGhost;
     if (col && col.isSensor() !== want) col.setSensor(want);

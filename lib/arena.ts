@@ -380,6 +380,9 @@ export function arenaWater(x: number, z: number): number | null {
 
 export const ARENA_TRACK_IDS: ArenaTrackId[] = ["bosque", "canon", "montana"];
 
+/** Pista cuyo suelo ya tiene física montada (lo pone ArenaPhysics; lo espera la pantalla de carga). */
+export const arenaStatus = { physicsFor: null as ArenaTrackId | null };
+
 /** Zona de un punto del mundo (para colores y vegetación). */
 export function biomeAt(x: number, z: number): Biome {
   const w = biomeWeights(x - ARENA.center[0], z - ARENA.center[1]);

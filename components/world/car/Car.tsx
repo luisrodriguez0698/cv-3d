@@ -33,6 +33,7 @@ import { useWorld } from "@/store/useWorld";
 import { useMP } from "@/lib/multiplayer";
 import { RACE_TUNING, VEHICLES } from "@/lib/garage";
 import { useRace } from "@/lib/race";
+import { useWorldMode } from "@/lib/worldMode";
 import { DESERT_SPAWN, RALLY, SIERRA_SPAWN, SPAWN, ZONES, ZONE_PAD_RADIUS, isOnRoad, mudAt, spawnForZone } from "@/lib/world";
 import { heightAt, waterAt } from "@/lib/terrain";
 import { useRally } from "@/store/useRally";
@@ -832,7 +833,7 @@ export default function Car() {
     // Reflejo rojo de las luces traseras en el suelo.
     // Desde la cabina se apaga: su brillo se reflejaba en el parabrisas como dos puntos rojos.
     const tail = carState.destroyed || cameraControl.mode === "cockpit" ? 0 : carState.braking ? 5 : lightsOn ? 2 : 0;
-    for (const l of tailLights.current) if (l) l.intensity = tail;
+    for (const l of tailLights.current) if (l) l.intensity = tail * 1.7;
     const glow = carState.destroyed ? 0 : carState.braking ? 0.7 : lightsOn ? 0.3 : 0;
     for (const gm of brakeGlows.current) {
       if (!gm) continue;
@@ -1031,7 +1032,15 @@ export default function Car() {
         placeCar([p.x, groundBelow(p.x, p.y, p.z) + 1.6, p.z], carState.yaw);
       }
     }
-    if (carState.position.y < -6) {
+    // Caída al vacío. En el mundo de carreras se vuelve al último checkpoint (no a la isla).
+    if (useWorldMode.getState().arena) {
+      const p = carState.position;
+      if (p.y < heightAt(p.x, p.z) - 8 || p.y < -80) {
+        const rp = carState.respawnPoint;
+        if (rp) placeCar(rp.position, rp.yaw);
+        else placeCar([p.x, heightAt(p.x, p.z) + 1.6, p.z], carState.yaw);
+      }
+    } else if (carState.position.y < -6) {
       placeCar(SPAWN.position, SPAWN.yaw);
       repair();
     }
@@ -1163,8 +1172,9 @@ export default function Car() {
             </group>
           ))}
           {/* Luces traseras: reflejo rojo real detrás del coche. */}
-          {[-0.85, 0.85].map((x, i) => (
-            <pointLight key={x} ref={(el) => void (tailLights.current[i] = el)} position={[x, 0.3, -2.75]} color="#ff2030" intensity={0} distance={6} decay={1.8} />
+          {/* Una sola luz centrada: cada luz extra encarece todos los materiales. */}
+          {[0].map((x, i) => (
+            <pointLight key={x} ref={(el) => void (tailLights.current[i] = el)} position={[x, 0.3, -2.85]} color="#ff2030" intensity={0} distance={6} decay={1.8} />
           ))}
           {/* Underglow: luz bajo el chasis, tira emisiva y resplandor en el suelo. */}
           <pointLight ref={underLight} position={[0, -0.32, 0]} color="#00e5ff" intensity={0} distance={6} decay={1.6} />

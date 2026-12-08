@@ -547,7 +547,7 @@ function Lamps() {
  * Luz real de las farolas: un grupo fijo de PointLights que se asigna a las farolas más
  * cercanas al coche (cantidad fija = sin recompilar shaders). Iluminan suelo, coche y objetos.
  */
-const LAMP_LIGHTS: Record<Quality, number> = { high: 8, medium: 4, low: 0 };
+const LAMP_LIGHTS: Record<Quality, number> = { high: 4, medium: 2, low: 0 };
 
 function LampLights() {
   const quality = useGame((s) => s.quality);

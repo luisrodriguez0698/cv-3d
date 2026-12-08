@@ -1,8 +1,8 @@
 "use client";
 
-import { Suspense, useEffect } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Canvas } from "@react-three/fiber";
-import { AdaptiveDpr, PerformanceMonitor } from "@react-three/drei";
+import { PerformanceMonitor } from "@react-three/drei";
 import { Physics } from "@react-three/rapier";
 import { NeutralToneMapping } from "three";
 import Car from "./car/Car";
@@ -20,6 +20,7 @@ import CarAudio from "./car/CarAudio";
 import Fun, { Rain, SkidMarks, WheelFx } from "./Fun";
 import { ArenaPhysics, ArenaVisuals } from "./arena/Arena";
 import { useWorldMode } from "@/lib/worldMode";
+import { useRace } from "@/lib/race";
 import Grass from "./Grass";
 import Creek from "./Creek";
 import MudPits from "./MudPits";
@@ -35,11 +36,13 @@ import { LookoutPhysics, LookoutSigns } from "./Lookout";
 import { useGame, type Quality } from "@/store/useGame";
 import { useSettings } from "@/lib/settings";
 
+/** Resolución mínima y máxima (multiplicador de píxeles) por calidad. */
 const DPR: Record<Quality, [number, number]> = {
-  high: [1, 1.75],
-  medium: [1, 1.4],
-  low: [0.75, 1],
+  high: [0.8, 1.5],
+  medium: [0.75, 1.25],
+  low: [0.65, 1],
 };
+const maxDpr = (q: Quality) => Math.min(typeof window === "undefined" ? 1 : window.devicePixelRatio || 1, DPR[q][1]);
 
 /** Se monta cuando Rapier (WASM) y el mundo físico están listos. */
 function ReadySignal() {
@@ -90,6 +93,7 @@ function World() {
   const trees = useTrees();
   // Carreras: otro mapa (lib/arena). El coche y la cámara son los mismos; cambia el mundo a su alrededor.
   const arena = useWorldMode((s) => s.arena);
+  const raceTrack = useRace((s) => s.config.track);
   return (
     <>
       <Lighting />
@@ -98,14 +102,14 @@ function World() {
         <Physics gravity={[0, -20, 0]} timeStep={1 / 60} updatePriority={-50}>
           <Car />
           <RemoteCars />
-          {arena ? <ArenaPhysics /> : <IslandPhysics trees={trees} />}
+          {arena ? <ArenaPhysics key={raceTrack} trackId={raceTrack} /> : <IslandPhysics trees={trees} />}
           <ReadySignal />
         </Physics>
       </Suspense>
       {/* Visuales sin física */}
       {arena ? (
         <Suspense fallback={null}>
-          <ArenaVisuals />
+          <ArenaVisuals key={raceTrack} trackId={raceTrack} />
           <SkidMarks />
           <WheelFx />
           <Rain />
@@ -126,27 +130,36 @@ export default function Experience() {
   const setQuality = useGame((s) => s.setQuality);
   const demoOpen = useGame((s) => s.demo !== null);
   const photoMode = useGame((s) => s.photoMode);
+  // Resolución dinámica: si no llega a los fps baja los píxeles (sin quitar efectos); si sobra, los sube.
+  const [dpr, setDpr] = useState(() => maxDpr(quality));
+  useEffect(() => setDpr(maxDpr(quality)), [quality]);
 
   return (
     <Canvas
       frameloop={demoOpen ? "never" : "always"}
       shadows={quality !== "low" ? "percentage" : false}
-      dpr={DPR[quality]}
+      dpr={dpr}
       camera={{ fov: 55, near: 0.3, far: 900, position: [0, 6, 20] }}
       gl={{ antialias: quality === "low", powerPreference: "high-performance", toneMapping: NeutralToneMapping }}
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Si el equipo no llega a los fps, bajamos la calidad automáticamente. */}
       <PerformanceMonitor
-        flipflops={2}
+        flipflops={6}
+        onIncline={() => setDpr((d) => Math.min(maxDpr(useGame.getState().quality), +(d + 0.15).toFixed(2)))}
         onDecline={() => {
-          if (useSettings.getState().graphics !== "auto") return;
           const q = useGame.getState().quality;
+          const min = DPR[q][0];
+          if (dpr > min + 0.01) {
+            setDpr((d) => Math.max(min, +(d - 0.15).toFixed(2)));
+            return;
+          }
+          // Ya en la resolución mínima: en automático, baja la calidad.
+          if (useSettings.getState().graphics !== "auto") return;
           if (q === "high") setQuality("medium");
           else if (q === "medium") setQuality("low");
         }}
       />
-      <AdaptiveDpr pixelated={false} />
       <World />
       <Effects />
       {photoMode && <PhotoCapture />}

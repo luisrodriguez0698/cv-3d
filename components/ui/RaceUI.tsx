@@ -271,6 +271,69 @@ function Lobby() {
   );
 }
 
+// ── Carga de la pista (igual para todos) ───────────────────────
+
+const TIPS = [
+  "En las rampas, suelta el acelerador antes del borde para caer derecho.",
+  "Espacio + A/D en el aire: giro. Con W/S: mortal.",
+  "Si te sales del mapa o vuelcas, vuelves al último checkpoint.",
+  "Al terminar, la cámara de dron te deja seguir a quien aún corre.",
+  "El vado frena: entra recto y con tracción 4H.",
+];
+
+function LoadingScreen() {
+  const config = useRace((s) => s.config);
+  const grid = useRace((s) => s.grid);
+  const loaded = useRace((s) => s.loaded);
+  const solo = useRace((s) => s.solo);
+  const raceEnv = useRace((s) => s.env);
+  const cars = useRace((s) => s.cars);
+  const info = usePlayerInfo();
+  const [tip] = useState(() => TIPS[Math.floor(Math.random() * TIPS.length)]!);
+  useTicker(200);
+  const t = TRACKS[config.track];
+  const done = grid.filter((id) => loaded[id]).length;
+  const mine = !!loaded[me()];
+  const bg = t.biome === "canon" ? "from-[#c9824a] to-[#6b3a22]" : t.biome === "montana" ? "from-[#7d8aa0] to-[#2d3140]" : "from-[#4f9a43] to-[#1f3d24]";
+  return (
+    <div className={`pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-b ${bg} p-4 text-cream`}>
+      <div className="w-full max-w-md text-center">
+        <p className="text-7xl motion-safe:animate-bounce" aria-hidden>
+          {t.emoji}
+        </p>
+        <h2 className="mt-2 font-display text-3xl font-bold">{t.name}</h2>
+        <p className="text-sm text-cream/75">
+          {t.desc} · {config.laps} vuelta{config.laps > 1 ? "s" : ""} · {(t.length / 1000).toFixed(2)} km
+        </p>
+        {raceEnv && <p className="mt-1 text-xs font-bold text-cream/70">Clima: {envLabel(raceEnv)}</p>}
+        <div className="mx-auto mt-5 h-2.5 w-full overflow-hidden rounded-full bg-black/25">
+          <div className="h-full rounded-full bg-cream transition-[width] duration-300" style={{ width: `${Math.max(8, (done / Math.max(1, grid.length)) * 100)}%` }} />
+        </div>
+        <p className="mt-2 text-sm font-bold">{mine ? (solo || done === grid.length ? "¡Listo! Preparando la salida…" : `Esperando a los demás pilotos… (${done}/${grid.length})`) : "Cargando la pista…"}</p>
+        {!solo && (
+          <ul className="mx-auto mt-3 flex max-w-sm flex-wrap justify-center gap-1.5">
+            {grid.map((id) => {
+              const p = info(id);
+              const car = cars[id];
+              return (
+                <li key={id} className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold ${loaded[id] ? "bg-cream text-ink" : "bg-black/25 text-cream/80"}`}>
+                  <span className="size-2.5 rounded-full" style={{ background: p.color }} />
+                  {p.name} {car && <span aria-hidden>{VEHICLES[car].emoji}</span>}
+                  <span>{loaded[id] ? "✓" : "…"}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="mx-auto mt-6 max-w-sm rounded-xl bg-black/20 px-3 py-2 text-xs text-cream/85">💡 {tip}</p>
+        <button type="button" onClick={() => leaveRace()} className="mt-4 text-xs font-bold text-cream/60 underline hover:text-cream">
+          Cancelar y volver al mundo
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ── En carrera ──────────────────────────────────────────────────
 
 /** Al terminar: cámara de dron, con opción de seguir a quien aún corre. */
@@ -533,6 +596,7 @@ function VoteScreen() {
 export default function RaceUI({ compact = false }: { compact?: boolean }) {
   const stage = useRace((s) => s.stage);
   if (stage === "lobby") return <Lobby />;
+  if (stage === "loading") return <LoadingScreen />;
   if (stage === "countdown" || stage === "running") return <RaceHUD compact={compact} />;
   if (stage === "results") return <Results />;
   if (stage === "vote") return <VoteScreen />;
