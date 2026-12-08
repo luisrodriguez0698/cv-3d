@@ -21,13 +21,13 @@ const FONT = "'Fredoka', 'Outfit', system-ui, sans-serif";
 /** Lado del conductor. */
 const DX = 0.42;
 /** Volante: centro, inclinación (rad) y radio. */
-const WHEEL_C = new Vector3(DX, 0.93, 0.15);
+const WHEEL_C = new Vector3(DX, 0.98, 0.25);
 const WHEEL_TILT = 0.5;
 const WHEEL_R = 0.19;
 /** Giro máximo del volante (rad) con la dirección a tope. */
 const WHEEL_TURN = 2.3;
 /** Ojos del conductor (cámara interior). */
-export const EYE: [number, number, number] = [DX, 1.26, -0.32];
+export const EYE: [number, number, number] = [DX, 1.26, -0.12];
 const SHOULDERS: [number, number, number][] = [
   [DX + 0.2, 1.0, -0.38],
   [DX - 0.2, 1.0, -0.38],
@@ -393,8 +393,8 @@ export default function CarInterior({ m }: { m: CarMaterials }) {
 
       {/* Volante: columna, aro, rayos y centro (gira con la dirección) */}
       <group position={WHEEL_C} rotation-x={WHEEL_TILT}>
-        <mesh position={[0, 0, 0.17]} rotation-x={Math.PI / 2} material={m.trim}>
-          <cylinderGeometry args={[0.028, 0.04, 0.34, 8]} />
+        <mesh position={[0, 0, 0.12]} rotation-x={Math.PI / 2} material={m.trim}>
+          <cylinderGeometry args={[0.028, 0.04, 0.24, 8]} />
         </mesh>
         <group ref={wheelSpin}>
           <mesh material={mats.wheel}>
@@ -437,7 +437,7 @@ export default function CarInterior({ m }: { m: CarMaterials }) {
 
       <group ref={fine}>
         {/* Cuadro de instrumentos (mirando al conductor: grupo girado 180°, +X local = derecha del conductor) */}
-        <group position={[DX, 1.02, 0.462]} rotation-y={Math.PI}>
+        <group position={[DX, 1.0, 0.425]} rotation-y={Math.PI}>
           <mesh position={[0, 0.005, -0.012]} material={m.trim}>
             <boxGeometry args={[0.34, 0.17, 0.02]} />
           </mesh>

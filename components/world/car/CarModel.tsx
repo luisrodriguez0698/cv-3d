@@ -86,8 +86,9 @@ export function useCarMaterials(color = PAINT_COLOR) {
       rim: withMud(new MeshStandardMaterial({ color: "#efe9dc", roughness: 0.45, metalness: 0.3 })),
       red: withMud(new MeshStandardMaterial({ color: "#d42a2a", roughness: 0.5 })),
       // Direccionales: un material por lado (+X es la izquierda del conductor) para que parpadeen.
-      blinkL: new MeshStandardMaterial({ color: "#ffb347", emissive: "#ff8a00", emissiveIntensity: 0.25, toneMapped: false }),
-      blinkR: new MeshStandardMaterial({ color: "#ffb347", emissive: "#ff8a00", emissiveIntensity: 0.25, toneMapped: false }),
+      // Ámbar saturado: con más intensidad el color se "quemaba" a amarillo casi blanco.
+      blinkL: new MeshStandardMaterial({ color: "#7a4a10", emissive: "#ff8000", emissiveIntensity: 0.25, toneMapped: false }),
+      blinkR: new MeshStandardMaterial({ color: "#7a4a10", emissive: "#ff8000", emissiveIntensity: 0.25, toneMapped: false }),
       reverse: new MeshStandardMaterial({ color: "#f4f4f4", emissive: "#ffffff", emissiveIntensity: 0, toneMapped: false }),
       canvas: new MeshStandardMaterial({ color: "#c7a26c", roughness: 0.95 }),
       olive: new MeshStandardMaterial({ color: "#56703f", roughness: 0.7 }),
@@ -475,8 +476,8 @@ export function CarBody({ m, parts, dents, glass }: CarBodyProps) {
       })}
       {/* Direccionales delanteras */}
       {[-0.64, 0.64].map((x) => (
-        <mesh key={x} position={[x, 0.22, 2.02]} material={x > 0 ? m.blinkL : m.blinkR}>
-          <boxGeometry args={[0.16, 0.08, 0.03]} />
+        <mesh key={x} position={[x, 0.27, 2.02]} material={x > 0 ? m.blinkL : m.blinkR}>
+          <boxGeometry args={[0.2, 0.08, 0.04]} />
         </mesh>
       ))}
 

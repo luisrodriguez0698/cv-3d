@@ -8,7 +8,7 @@ import { carState } from "@/lib/carState";
 import { gameAudio } from "@/lib/audio";
 import { autopilot } from "@/lib/input";
 import { heightAt } from "@/lib/terrain";
-import { RING_RADIUS, ROAD_WIDTH, SIERRA_ANGLE, ZONES } from "@/lib/world";
+import { DESERT_ANGLE, RING_RADIUS, ROAD_WIDTH, SIERRA_ANGLE, ZONES } from "@/lib/world";
 import { useGame } from "@/store/useGame";
 import { trafficDebug } from "@/lib/traffic";
 
@@ -39,7 +39,7 @@ const HALF = ROAD_WIDTH / 2;
 const POLE_H = 4.4;
 
 function buildApproaches(): { approaches: Approach[]; junctions: number } {
-  const angles = [...ZONES.map((z) => z.angle), SIERRA_ANGLE];
+  const angles = [...ZONES.map((z) => z.angle), SIERRA_ANGLE, DESERT_ANGLE];
   const out: Approach[] = [];
   angles.forEach((deg, j) => {
     const a = (deg * Math.PI) / 180;
@@ -55,8 +55,8 @@ function buildApproaches(): { approaches: Approach[]; junctions: number } {
       const pz = stop[1] + right[1] * (HALF + 1.6);
       out.push({ junction: j, group, dir, stop, pole: [px, heightAt(px, pz), pz] });
     };
-    // La sierra no tiene radial desde la plaza: allí la fase A es para quien baja de la sierra.
-    if (deg === SIERRA_ANGLE) add([-d[0], -d[1]], "A");
+    // La sierra y el desierto no tienen radial desde la plaza: allí la fase A es para quien vuelve de ellos.
+    if (deg === SIERRA_ANGLE || deg === DESERT_ANGLE) add([-d[0], -d[1]], "A");
     else add(d, "A");
     add(t, "B");
     add([-t[0], -t[1]], "B");

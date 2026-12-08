@@ -42,6 +42,8 @@ export const carState = {
   water: 0,
   /** Barro en la carrocería (0 = limpio, 1 = cubierto). Se limpia con agua, lluvia o en el taller. */
   dirt: 0,
+  /** Fracción de cristales hechos pedazos (0..1): el sonido de fuera entra más en la cabina. */
+  glassBroken: 0,
   /** Lodo bajo las ruedas (0..1): poco agarre y mucha resistencia. */
   mud: 0,
   /** Golpe simulado (pruebas con ?debug): dirección hacia el obstáculo en ejes del coche. */

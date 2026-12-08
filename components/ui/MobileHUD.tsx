@@ -9,6 +9,7 @@ import { TOKEN_COUNT } from "@/lib/tokens";
 import { ZONES, zoneById } from "@/lib/world";
 import Minimap from "./Minimap";
 import GearBadge from "./GearBadge";
+import PedalMeter from "./PedalMeter";
 import SoundToggle from "./SoundToggle";
 import VehicleToggles from "./VehicleToggles";
 import { MissionTracker } from "./Progress";
@@ -29,6 +30,7 @@ function MobileSpeedo() {
     <div className="pointer-events-none flex flex-col items-center rounded-2xl bg-ink/55 px-4 pt-1 pb-2 text-cream backdrop-blur" aria-live="off">
       <p className="flex items-center gap-2">
         <GearBadge gear={gear} dark />
+        <PedalMeter dark />
         <span className="font-display text-[clamp(22px,7.5vh,40px)] leading-none font-bold tabular-nums">{speed}</span>
         <span className="text-[10px] font-bold text-cream/70">KM/H</span>
       </p>
@@ -121,6 +123,17 @@ function MobileMenu() {
             style={{ borderLeft: "4px solid #6d4527" }}
           >
             ⛰️ Sierra
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              teleport("desierto");
+              close();
+            }}
+            className="rounded-xl px-3 py-2 text-left text-sm font-bold ring-1 ring-ink/10"
+            style={{ borderLeft: "4px solid #e0a64a" }}
+          >
+            🏜️ Desierto
           </button>
         </div>
 

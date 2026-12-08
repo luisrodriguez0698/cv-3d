@@ -34,7 +34,7 @@ export function closeTutorial() {
 }
 
 const STEPS = [
-  { keys: ["W", "S"], text: "Acelerar y frenar / marcha atrás" },
+  { keys: ["W", "S"], text: "Acelerar y frenar / marcha atrás (un toque es suave; mantenla para ir a fondo)" },
   { keys: ["A", "D"], text: "Girar" },
   { keys: ["Espacio"], text: "Freno de mano: púlsalo para ponerlo y otra vez para quitarlo" },
   { keys: ["E"], text: "Ver la información de lo que tienes cerca" },
@@ -45,14 +45,14 @@ const STEPS = [
   { keys: ["G", "K"], text: "Tracción 2H / 4H / 4L (para lodo y cuestas) · caja automática o estándar (Shift / F)" },
   { keys: ["N", "U", "T"], text: "Día / noche · luz neón · lluvia" },
   { keys: ["O"], text: "Limpiaparabrisas (lento / rápido) para la lluvia y el lodo" },
-  { keys: ["🎮"], text: "¿Tienes un control de Xbox? Conéctalo y maneja con RT / LT" },
+  { keys: ["🎮"], text: "¿Tienes un control de Xbox? Conéctalo: RT / LT aceleran y frenan según cuánto aprietes" },
   { keys: ["🎯"], text: "Sigue la flecha: recorre mi CV, busca 10 tokens </> y logros" },
 ];
 
 /** Versión táctil: botones en pantalla en lugar de teclas. */
 const TOUCH_STEPS = [
   { keys: ["◀", "▶"], text: "Girar" },
-  { keys: ["Gas", "Freno"], text: "Acelerar · frenar y marcha atrás" },
+  { keys: ["Gas", "Freno"], text: "Acelerar · frenar y marcha atrás: abajo del pedal es suave, arriba a fondo" },
   { keys: ["Derrape"], text: "Freno de mano para derrapar" },
   { keys: ["👆"], text: "Toca el aviso para ver la información" },
   { keys: ["R"], text: "Enderezar el coche si vuelcas" },

@@ -22,6 +22,7 @@ import Grass from "./Grass";
 import Creek from "./Creek";
 import MudPits from "./MudPits";
 import Sierra from "./Sierra";
+import Desert from "./Desert";
 import TrafficLights from "./TrafficLights";
 import Wildlife from "./Wildlife";
 import Atmosphere from "./Atmosphere";
@@ -70,6 +71,7 @@ function World() {
       <NatureVisuals trees={trees} />
       <Grass />
       <Creek />
+      <Desert />
       <MudPits />
       <Wildlife />
       <Atmosphere />

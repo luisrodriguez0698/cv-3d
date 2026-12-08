@@ -3,7 +3,7 @@
 import { routeState } from "@/lib/route";
 import { useEffect, useRef } from "react";
 import { carState } from "@/lib/carState";
-import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, RIVER, SIERRA, SIERRA_ROAD, SIERRA_TRAIL, SUMMIT, TRAIL, ZONES } from "@/lib/world";
+import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, RIVER, SIERRA, SIERRA_ROAD, SIERRA_TRAIL, SUMMIT, TRAIL, ZONES, DESERT, DESERT_ROAD, MESAS, OASIS } from "@/lib/world";
 import { useGame } from "@/store/useGame";
 import { MISSION, useProgress } from "@/store/useProgress";
 
@@ -12,6 +12,7 @@ const WORLD = ISLAND_RADIUS + 12;
 /** Centro del minimapa: la isla, o desplazado hacia la sierra cuando el coche está allí. */
 const view = { x: 0, z: 0 };
 const SIERRA_VIEW = [SIERRA.center[0] * 0.55, SIERRA.center[1] * 0.55] as const;
+const DESERT_VIEW = [DESERT.center[0] * 0.55, DESERT.center[1] * 0.55] as const;
 
 /** Minimapa (norte arriba): zonas, carreteras y el coche. Clic en una zona para ir. */
 export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
@@ -40,8 +41,10 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
       ctx.clearRect(0, 0, SIZE, SIZE);
       // Se desplaza suavemente hacia la sierra si el coche anda por allí.
       const inSierra = Math.hypot(carState.position.x - SIERRA.center[0], carState.position.z - SIERRA.center[1]) < SIERRA.radius + 20 && Math.hypot(carState.position.x, carState.position.z) > RING_RADIUS + 25;
-      view.x += ((inSierra ? SIERRA_VIEW[0] : 0) - view.x) * 0.12;
-      view.z += ((inSierra ? SIERRA_VIEW[1] : 0) - view.z) * 0.12;
+      const inDesertView = Math.hypot(carState.position.x - DESERT.center[0], carState.position.z - DESERT.center[1]) < DESERT.radius + 20 && Math.hypot(carState.position.x, carState.position.z) > RING_RADIUS + 25;
+      const viewTarget = inSierra ? SIERRA_VIEW : inDesertView ? DESERT_VIEW : ([0, 0] as const);
+      view.x += (viewTarget[0] - view.x) * 0.12;
+      view.z += (viewTarget[1] - view.z) * 0.12;
       // Mar e isla
       ctx.fillStyle = "#2fb7d6";
       ctx.beginPath();
@@ -58,6 +61,21 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
         ctx.fill();
         ctx.beginPath();
         ctx.arc(X(SIERRA.center[0]), Y(SIERRA.center[1]), SIERRA.radius * k + extra, 0, Math.PI * 2);
+        ctx.fill();
+        if (fill !== "#f3d9a4") continue;
+        ctx.beginPath();
+        ctx.arc(X(DESERT.center[0]), Y(DESERT.center[1]), DESERT.radius * k + extra, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Desierto: arena, mesetas, pista y oasis.
+      ctx.fillStyle = "#eac785";
+      ctx.beginPath();
+      ctx.arc(X(DESERT.center[0]), Y(DESERT.center[1]), (DESERT.radius - 3) * k, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#c0673f";
+      for (const m of MESAS) {
+        ctx.beginPath();
+        ctx.arc(X(m.position[0]), Y(m.position[1]), Math.max(2, m.radius * k), 0, Math.PI * 2);
         ctx.fill();
       }
       // Sierra: monte (más oscuro), río, carretera, camino y cumbre.
@@ -77,6 +95,15 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
       line(RIVER.points, "#2fb7d6", 2.5);
       line(SIERRA_ROAD.points, "#4b4656", 3);
       line(SIERRA_TRAIL.points, "#a47a4c", 2.5, [4, 3]);
+      line(DESERT_ROAD.points, "#a47a4c", 2.5, [4, 3]);
+      ctx.fillStyle = "#5fb94a";
+      ctx.beginPath();
+      ctx.arc(X(OASIS.position[0]), Y(OASIS.position[1]), Math.max(3, OASIS.plaza * k * 0.8), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#2fb7d6";
+      ctx.beginPath();
+      ctx.arc(X(OASIS.position[0]), Y(OASIS.position[1]), Math.max(1.5, OASIS.radius * k), 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
       ctx.moveTo(X(SUMMIT.position[0]), Y(SUMMIT.position[1]) - 6);

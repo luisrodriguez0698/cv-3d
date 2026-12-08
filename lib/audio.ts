@@ -48,6 +48,15 @@ class GameAudio {
   private screech: GainNode | null = null;
   private horn: GainNode | null = null;
   private rainGain: GainNode | null = null;
+  private roofGain: GainNode | null = null;
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private outside: GainNode | null = null;
+  private cabinBass: BiquadFilterNode | null = null;
+  private cabinLp: BiquadFilterNode | null = null;
+  private cabinVol: GainNode | null = null;
+  /** Cuánto se aísla el exterior (0 = vista de fuera, 1 = cabina cerrada). */
+  private cabin = -1;
   private noise: AudioBuffer | null = null;
   private analyser: AnalyserNode | null = null;
   private onVis: (() => void) | null = null;
@@ -102,7 +111,23 @@ class GameAudio {
     const data = this.noise.getChannelData(0);
     for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
 
-    this.buildEngine(ctx, this.master);
+    // Todo lo que suena fuera del coche pasa por aquí: dentro de la cabina se apaga (paso bajo),
+    // gana graves (la carrocería retumba) y baja de volumen. Lo de dentro (intermitentes, limpiaparabrisas,
+    // golpes, cristales) va directo al master.
+    this.outside = ctx.createGain();
+    this.cabinBass = ctx.createBiquadFilter();
+    this.cabinBass.type = "lowshelf";
+    this.cabinBass.frequency.value = 160;
+    this.cabinBass.gain.value = 0;
+    this.cabinLp = ctx.createBiquadFilter();
+    this.cabinLp.type = "lowpass";
+    this.cabinLp.frequency.value = 18000;
+    this.cabinLp.Q.value = 0.5;
+    this.cabinVol = ctx.createGain();
+    this.outside.connect(this.cabinBass).connect(this.cabinLp).connect(this.cabinVol).connect(this.master);
+    this.cabin = -1;
+
+    this.buildEngine(ctx, this.outside);
 
     // Derrape: ruido en banda alta.
     const scr = ctx.createBufferSource();
@@ -114,7 +139,7 @@ class GameAudio {
     band.Q.value = 7;
     this.screech = ctx.createGain();
     this.screech.gain.value = 0;
-    scr.connect(band).connect(this.screech).connect(this.master);
+    scr.connect(band).connect(this.screech).connect(this.outside);
     scr.start();
 
     // Claxon: dos cuadradas (acorde típico de bocina).
@@ -131,7 +156,7 @@ class GameAudio {
       o.connect(hornFilter);
       o.start();
     }
-    hornFilter.connect(this.horn).connect(this.master);
+    hornFilter.connect(this.horn).connect(this.outside);
 
     // Lluvia: ruido filtrado (siseo) + capa grave (gotas sobre el coche).
     const rainSrc = ctx.createBufferSource();
@@ -145,8 +170,35 @@ class GameAudio {
     rainLp.frequency.value = 7000;
     this.rainGain = ctx.createGain();
     this.rainGain.gain.value = 0;
-    rainSrc.connect(rainHp).connect(rainLp).connect(this.rainGain).connect(this.master);
+    rainSrc.connect(rainHp).connect(rainLp).connect(this.rainGain).connect(this.outside);
     rainSrc.start();
+
+    // Lluvia sobre el techo (solo desde la cabina): tamborileo grave y hueco.
+    const roofSrc = ctx.createBufferSource();
+    roofSrc.buffer = this.noise;
+    roofSrc.loop = true;
+    roofSrc.playbackRate.value = 0.6;
+    const roofBp = ctx.createBiquadFilter();
+    roofBp.type = "bandpass";
+    roofBp.frequency.value = 520;
+    roofBp.Q.value = 0.9;
+    this.roofGain = ctx.createGain();
+    this.roofGain.gain.value = 0;
+    roofSrc.connect(roofBp).connect(this.roofGain).connect(this.master);
+    roofSrc.start();
+
+    // Viento: silba fuera y, dentro, queda como un rumor sordo contra la carrocería.
+    const windSrc = ctx.createBufferSource();
+    windSrc.buffer = this.noise;
+    windSrc.loop = true;
+    this.windFilter = ctx.createBiquadFilter();
+    this.windFilter.type = "bandpass";
+    this.windFilter.Q.value = 0.6;
+    this.windFilter.frequency.value = 400;
+    this.windGain = ctx.createGain();
+    this.windGain.gain.value = 0;
+    windSrc.connect(this.windFilter).connect(this.windGain).connect(this.outside);
+    windSrc.start();
 
     this.onVis = () => {
       if (document.hidden) void ctx.suspend();
@@ -249,6 +301,14 @@ class GameAudio {
     this.screech = null;
     this.horn = null;
     this.rainGain = null;
+    this.roofGain = null;
+    this.windGain = null;
+    this.windFilter = null;
+    this.outside = null;
+    this.cabinBass = null;
+    this.cabinLp = null;
+    this.cabinVol = null;
+    this.cabin = -1;
     this.master = null;
     this.analyser = null;
     // Los tiempos guardados pertenecen al reloj del contexto cerrado: el siguiente empieza en 0.
@@ -328,7 +388,7 @@ class GameAudio {
   /** Petardeos del escape (al soltar el acelerador revolucionado). */
   private backfire(count: number) {
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise) return;
+    if (!ctx || !this.outside || !this.noise) return;
     const now = ctx.currentTime;
     for (let i = 0; i < count; i++) {
       const t0 = now + 0.05 + Math.random() * 0.5;
@@ -342,14 +402,14 @@ class GameAudio {
       g.gain.setValueAtTime(0.0001, t0);
       g.gain.exponentialRampToValueAtTime(0.5 + Math.random() * 0.4, t0 + 0.004);
       g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.06);
-      src.connect(bp).connect(g).connect(this.master);
+      src.connect(bp).connect(g).connect(this.outside!);
       src.start(t0);
       src.stop(t0 + 0.08);
     }
   }
 
   /** Actualización continua (una vez por frame). */
-  update(s: { speed: number; throttle: number; drifting: boolean; grounded: boolean; destroyed: boolean; horn: boolean; paused: boolean; engineOn: boolean; rain?: number; offRoad?: boolean; rpm?: number; lug?: boolean }) {
+  update(s: { speed: number; throttle: number; drifting: boolean; grounded: boolean; destroyed: boolean; horn: boolean; paused: boolean; engineOn: boolean; rain?: number; offRoad?: boolean; rpm?: number; lug?: boolean; cabin?: number }) {
     const ctx = this.ctx;
     const e = this.engine;
     if (!ctx || !e || !this.screech || !this.horn) return;
@@ -402,6 +462,22 @@ class GameAudio {
     this.screech.gain.setTargetAtTime(scr, t, 0.06);
     this.horn.gain.setTargetAtTime(s.horn && !s.destroyed ? 0.2 : 0, t, 0.02);
     this.rainGain?.gain.setTargetAtTime((s.rain ?? 0) * 0.16, t, 0.3);
+
+    // Cabina: el exterior se oye apagado; con los cristales rotos, cada vez más como fuera.
+    const cabin = Math.max(0, Math.min(1, s.cabin ?? 0));
+    if (Math.abs(cabin - this.cabin) > 0.01 && this.cabinLp && this.cabinBass && this.cabinVol) {
+      this.cabin = cabin;
+      // Paso bajo exponencial: 18 kHz fuera → ≈650 Hz con todo cerrado.
+      this.cabinLp.frequency.setTargetAtTime(18000 * Math.pow(650 / 18000, cabin), t, 0.12);
+      this.cabinBass.gain.setTargetAtTime(cabin * 7, t, 0.12);
+      this.cabinVol.gain.setTargetAtTime(1 - cabin * 0.3, t, 0.12);
+    }
+    // Viento: crece con el cuadrado de la velocidad; más grave y retumbante dentro.
+    const wind = s.paused ? 0 : Math.min(1, (v / 30) ** 2);
+    this.windGain?.gain.setTargetAtTime(wind * (0.1 + cabin * 0.08), t, 0.2);
+    this.windFilter?.frequency.setTargetAtTime(300 + v * 28, t, 0.2);
+    // Gotas tamborileando sobre el techo: solo se oyen dentro.
+    this.roofGain?.gain.setTargetAtTime((s.rain ?? 0) * cabin * 0.22, t, 0.3);
   }
 
   /** "Tic-tac" del relevador de las direccionales. */
@@ -456,7 +532,7 @@ class GameAudio {
   /** Aleteo de una bandada que despega (0..1 = cercanía). */
   flutter(strength: number) {
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise) return;
+    if (!ctx || !this.outside || !this.noise) return;
     const now = ctx.currentTime;
     const k = Math.min(1, Math.max(0.15, strength));
     const src = ctx.createBufferSource();
@@ -474,7 +550,7 @@ class GameAudio {
     lg.gain.setValueAtTime(0.35 * k, now);
     lg.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
     lfo.connect(lg).connect(g.gain);
-    src.connect(bp).connect(g).connect(this.master);
+    src.connect(bp).connect(g).connect(this.outside!);
     src.start(now);
     lfo.start(now);
     src.stop(now + 1.2);
@@ -484,7 +560,7 @@ class GameAudio {
   /** Chapoteo: ruido filtrado con barrido descendente (0..1). */
   splash(strength: number) {
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise) return;
+    if (!ctx || !this.outside || !this.noise) return;
     const now = ctx.currentTime;
     const k = Math.min(1, Math.max(0.1, strength));
     const src = ctx.createBufferSource();
@@ -499,7 +575,7 @@ class GameAudio {
     g.gain.setValueAtTime(0.0001, now);
     g.gain.exponentialRampToValueAtTime(0.55 * k, now + 0.03);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.25 + k * 0.3);
-    src.connect(bp).connect(g).connect(this.master);
+    src.connect(bp).connect(g).connect(this.outside!);
     src.start(now);
     src.stop(now + 0.7);
   }
@@ -586,7 +662,7 @@ class GameAudio {
   /** Explosión: estruendo con barrido de filtro. `distance` atenúa. */
   explosion(distance = 0) {
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise) return;
+    if (!ctx || !this.outside || !this.noise) return;
     const now = ctx.currentTime;
     const vol = Math.max(0.15, 1 - distance / 60);
     const src = ctx.createBufferSource();
@@ -598,7 +674,7 @@ class GameAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(1.2 * vol, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
-    src.connect(lp).connect(g).connect(this.master);
+    src.connect(lp).connect(g).connect(this.outside!);
     src.start(now);
     src.stop(now + 2);
 
@@ -609,7 +685,7 @@ class GameAudio {
     const bg = ctx.createGain();
     bg.gain.setValueAtTime(0.9 * vol, now);
     bg.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
-    boom.connect(bg).connect(this.master);
+    boom.connect(bg).connect(this.outside!);
     boom.start(now);
     boom.stop(now + 1.2);
   }
@@ -617,7 +693,7 @@ class GameAudio {
   /** Trueno: estruendo grave y largo. `near` (0..1) = más cerca, más fuerte y seco. */
   thunder(near = 0.5) {
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise) return;
+    if (!ctx || !this.outside || !this.noise) return;
     const now = ctx.currentTime;
     const vol = 0.35 + (1 - Math.min(1, near)) * 0.45;
     const src = ctx.createBufferSource();
@@ -633,7 +709,7 @@ class GameAudio {
     g.gain.setValueAtTime(vol * 0.6, now + 0.5);
     g.gain.linearRampToValueAtTime(vol * 0.8, now + 0.9);
     g.gain.exponentialRampToValueAtTime(0.001, now + 3.4);
-    src.connect(lp).connect(g).connect(this.master);
+    src.connect(lp).connect(g).connect(this.outside!);
     src.start(now);
     src.stop(now + 3.5);
   }

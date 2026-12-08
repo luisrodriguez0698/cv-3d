@@ -40,7 +40,7 @@ interface GameState {
   /** Panel abierto: mientras no sea null el coche queda detenido. */
   openPanel: string | null;
   /** Petición pendiente de teletransporte (la consume el coche). */
-  teleportTo: ZoneId | "spawn" | "rally" | "sierra" | null;
+  teleportTo: ZoneId | "spawn" | "rally" | "sierra" | "desierto" | null;
   upsideDown: boolean;
   health: number;
   destroyed: boolean;
@@ -87,7 +87,7 @@ interface GameState {
   setCurrentZone: (z: ZoneId | null) => void;
   setSpeed: (kmh: number) => void;
   setOpenPanel: (id: string | null) => void;
-  teleport: (to: ZoneId | "spawn" | "rally" | "sierra") => void;
+  teleport: (to: ZoneId | "spawn" | "rally" | "sierra" | "desierto") => void;
   clearTeleport: () => void;
   setUpsideDown: (v: boolean) => void;
   setHealth: (health: number, destroyed: boolean) => void;

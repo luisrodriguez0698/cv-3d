@@ -44,6 +44,13 @@ const RIGHT = ["KeyD", "ArrowRight"];
 
 const pressed = (codes: string[]) => codes.some((c) => keys.has(c));
 
+/**
+ * El teclado no mide la fuerza: se simula con el tiempo que se mantiene la tecla. Un toque corto
+ * acelera suave y, si se mantiene, llega a fondo (igual con el freno, algo más rápido).
+ */
+const RAMP = { start: 0.35, gasTime: 0.8, brakeTime: 0.45 };
+const ramp = { gas: 0, brake: 0, last: 0 };
+
 /** Combina teclado y táctil en `input`. Se llama una vez por paso de física. */
 export function sampleInput(): DriveInput {
   if (autopilot.active) {
@@ -53,7 +60,12 @@ export function sampleInput(): DriveInput {
     input.trick = autopilot.handbrake;
     return input;
   }
-  const kThrottle = (pressed(FORWARD) ? 1 : 0) - (pressed(BACK) ? 1 : 0);
+  const now = performance.now();
+  const dt = Math.min(0.1, Math.max(0, (now - ramp.last) / 1000));
+  ramp.last = now;
+  ramp.gas = pressed(FORWARD) ? Math.min(1, Math.max(RAMP.start, ramp.gas + dt / RAMP.gasTime)) : 0;
+  ramp.brake = pressed(BACK) ? Math.min(1, Math.max(RAMP.start, ramp.brake + dt / RAMP.brakeTime)) : 0;
+  const kThrottle = ramp.gas - ramp.brake;
   const kSteer = (pressed(LEFT) ? 1 : 0) - (pressed(RIGHT) ? 1 : 0);
   // Teclado y control se suman (el teclado manda si se usan los dos); el táctil va aparte.
   input.throttle = touch.active ? touch.throttle : kThrottle !== 0 ? kThrottle : pad.throttle;

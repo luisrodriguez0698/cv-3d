@@ -80,18 +80,18 @@ export default function Wipers({ glass }: { glass: GlassRefs }) {
     if (!broken) {
       // Lluvia: gotas que se acumulan (más deprisa cuanto más rápido se va).
       if (envState.rain > 0.05) {
-        s.rainAcc += envState.rain * (50 + speed * 4) * dt;
+        s.rainAcc += envState.rain * (28 + speed * 2) * dt;
         const stretch = Math.min(3, 1 + speed / 10);
         while (s.rainAcc >= 1) {
           s.rainAcc -= 1;
           const x = Math.random() * CW;
           const y = Math.random() * CH;
-          const r = 1 + Math.random() * 2.4;
-          d.rain.fillStyle = `rgba(225,238,255,${0.28 + Math.random() * 0.25})`;
+          const r = 0.8 + Math.random() * 1.8;
+          d.rain.fillStyle = `rgba(200,215,230,${0.14 + Math.random() * 0.16})`;
           d.rain.beginPath();
           d.rain.ellipse(x, y, r, r * stretch, 0, 0, Math.PI * 2);
           d.rain.fill();
-          d.rain.fillStyle = "rgba(255,255,255,0.55)";
+          d.rain.fillStyle = "rgba(255,255,255,0.35)";
           d.rain.fillRect(x - r * 0.35, y - r * 0.5, 1, 1);
         }
         d.changed = true;
@@ -138,7 +138,7 @@ export default function Wipers({ glass }: { glass: GlassRefs }) {
       }
       // Las gotas escurren / se secan poco a poco; la lluvia también lava el lodo, muy despacio.
       d.rain.globalCompositeOperation = "destination-out";
-      d.rain.fillStyle = `rgba(0,0,0,${Math.min(1, dt * (envState.rain > 0.05 ? 0.05 : 0.12))})`;
+      d.rain.fillStyle = `rgba(0,0,0,${Math.min(1, dt * (envState.rain > 0.05 ? 0.18 : 0.3))})`;
       d.rain.fillRect(0, 0, CW, CH);
       d.rain.globalCompositeOperation = "source-over";
       if (envState.rain > 0.3) {
@@ -226,24 +226,121 @@ export default function Wipers({ glass }: { glass: GlassRefs }) {
   });
 
   return (
-    <group position={GLASS_POS} rotation-x={GLASS_TILT}>
-      {/* Suciedad sobre la cara exterior del cristal */}
-      <mesh position={[0, 0, 0.013]} material={dirt.material} renderOrder={4}>
-        <planeGeometry args={[W, H]} />
-      </mesh>
-      {PIVOTS.map((x, i) => (
-        <group key={x} ref={(el) => void (arms.current[i] = el)} position={[x, PIVOT_Y, 0.03]} rotation-z={REST}>
-          <mesh rotation-x={Math.PI / 2} material={armMat}>
-            <cylinderGeometry args={[0.018, 0.018, 0.03, 10]} />
-          </mesh>
-          <mesh position={[BLADE * 0.48, 0, 0]} material={armMat}>
-            <boxGeometry args={[BLADE * 0.96, 0.012, 0.012]} />
-          </mesh>
-          <mesh position={[BLADE * 0.55, 0, -0.012]} material={rubberMat}>
-            <boxGeometry args={[BLADE * 0.82, 0.016, 0.014]} />
-          </mesh>
-        </group>
+    <>
+      <SideMud glass={glass} />
+      <group position={GLASS_POS} rotation-x={GLASS_TILT}>
+        {/* Suciedad sobre la cara exterior del cristal */}
+        <mesh position={[0, 0, 0.013]} material={dirt.material} renderOrder={4}>
+          <planeGeometry args={[W, H]} />
+        </mesh>
+        {PIVOTS.map((x, i) => (
+          <group key={x} ref={(el) => void (arms.current[i] = el)} position={[x, PIVOT_Y, 0.03]} rotation-z={REST}>
+            <mesh rotation-x={Math.PI / 2} material={armMat}>
+              <cylinderGeometry args={[0.018, 0.018, 0.03, 10]} />
+            </mesh>
+            <mesh position={[BLADE * 0.48, 0, 0]} material={armMat}>
+              <boxGeometry args={[BLADE * 0.96, 0.012, 0.012]} />
+            </mesh>
+            <mesh position={[BLADE * 0.55, 0, -0.012]} material={rubberMat}>
+              <boxGeometry args={[BLADE * 0.82, 0.016, 0.014]} />
+            </mesh>
+          </group>
+        ))}
+      </group>
+    </>
+  );
+}
+
+/** Ventanas laterales (deben coincidir con CarModel): centro z y largo; x = ±SIDE_X; alto SIDE_H. */
+const SIDE_PANES: { s: 1 | -1; z: number; len: number }[] = [
+  { s: 1, z: 0.33, len: 0.6 },
+  { s: 1, z: -1.0, len: 1.6 },
+  { s: -1, z: 0.33, len: 0.6 },
+  { s: -1, z: -1.0, len: 1.6 },
+];
+const SIDE_X = 0.875;
+const SIDE_Y = 1.1;
+const SIDE_H = 0.42;
+const SIDE_PX = 200;
+
+/**
+ * Lodo en las ventanas laterales: lo levantan las llantas, así que se acumula sobre todo abajo.
+ * No tienen limpiaparabrisas: se seca y se cae solo en cerca de un minuto (la lluvia lo lava antes).
+ */
+function SideMud({ glass }: { glass: GlassRefs }) {
+  const panes = useMemo(
+    () =>
+      SIDE_PANES.map((p) => {
+        const c = document.createElement("canvas");
+        c.width = Math.round(p.len * SIDE_PX);
+        c.height = Math.round(SIDE_H * SIDE_PX);
+        const g = c.getContext("2d")!;
+        const tex = new CanvasTexture(c);
+        tex.colorSpace = SRGBColorSpace;
+        const material = new MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, side: DoubleSide, roughness: 0.6 });
+        return { ...p, c, g, tex, material, acc: 0, fadeAcc: 0, dirty: false, broken: false };
+      }),
+    [],
+  );
+
+  useFrame((_, rawDt) => {
+    const dt = Math.min(rawDt, 0.1);
+    const speed = Math.abs(carState.speed);
+    const spinning = Math.abs(input.throttle) > 0.3 && speed < 2.5;
+    const splashing = carState.mud > 0.15 && (speed > 2.5 || spinning);
+    for (const p of panes) {
+      // ¿Reventó esta ventana? Sin cristal, sin lodo.
+      const pane = glass[p.s < 0 ? "left" : "right"].find((m) => Math.abs(m.position.z - p.z) < 0.01);
+      const broken = (pane?.userData.state ?? 0) >= 2;
+      if (broken !== p.broken) {
+        p.broken = broken;
+        p.g.clearRect(0, 0, p.c.width, p.c.height);
+        p.dirty = false;
+        p.tex.needsUpdate = true;
+      }
+      if (broken) continue;
+      if (splashing) {
+        p.acc += carState.mud * (spinning ? 26 : Math.min(45, speed * 3.5)) * dt * (p.len / 1.2);
+        while (p.acc >= 1) {
+          p.acc -= 1;
+          const x = Math.random() * p.c.width;
+          const y = p.c.height * (1 - Math.pow(Math.random(), 0.4) * 0.9);
+          const big = 5 + Math.random() * 13;
+          const shade = 40 + Math.random() * 30;
+          p.g.fillStyle = `rgba(${shade + 30},${shade + 8},${shade - 12},${0.65 + Math.random() * 0.25})`;
+          for (let k = 0; k < 4; k++) {
+            p.g.beginPath();
+            // Salpicaduras alargadas hacia atrás (el coche avanza).
+            p.g.ellipse(x + (Math.random() - 0.5) * big * 2, y + (Math.random() - 0.5) * big, big * (0.5 + Math.random() * 0.6), big * (0.3 + Math.random() * 0.3), 0, 0, Math.PI * 2);
+            p.g.fill();
+          }
+        }
+        p.dirty = true;
+        p.tex.needsUpdate = true;
+      }
+      // Se seca y se cae poco a poco (cada medio segundo, para no subir la textura en cada fotograma).
+      if (p.dirty) {
+        p.fadeAcc += dt;
+        if (p.fadeAcc > 0.5) {
+          const rate = envState.rain > 0.3 ? 0.12 : 0.035;
+          p.g.globalCompositeOperation = "destination-out";
+          p.g.fillStyle = `rgba(0,0,0,${Math.min(1, p.fadeAcc * rate)})`;
+          p.g.fillRect(0, 0, p.c.width, p.c.height);
+          p.g.globalCompositeOperation = "source-over";
+          p.fadeAcc = 0;
+          p.tex.needsUpdate = true;
+        }
+      }
+    }
+  });
+
+  return (
+    <>
+      {panes.map((p) => (
+        <mesh key={`${p.s}${p.z}`} position={[p.s * (SIDE_X + 0.009), SIDE_Y, p.z]} rotation-y={(p.s * Math.PI) / 2} material={p.material} renderOrder={4}>
+          <planeGeometry args={[p.len, SIDE_H]} />
+        </mesh>
       ))}
-    </group>
+    </>
   );
 }

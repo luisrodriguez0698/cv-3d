@@ -333,6 +333,67 @@ export function riverNearest(x: number, z: number) {
   return { d: n.d, water: n.v[0]!, bed: n.v[1]!, bank: n.v[2]! };
 }
 
+// ── Desierto (península de dunas al este) ───────────────────────
+
+/**
+ * Coordenadas locales del desierto, como en la sierra: `s` = distancia desde el centro de la isla
+ * en la dirección DESERT_ANGLE y `t` = desplazamiento lateral.
+ */
+export const DESERT_ANGLE = 10;
+const DA = (DESERT_ANGLE * Math.PI) / 180;
+const DU: [number, number] = [Math.cos(DA), Math.sin(DA)];
+const DV: [number, number] = [-Math.sin(DA), Math.cos(DA)];
+export const desertPoint = (s: number, t: number): [number, number] => [DU[0] * s + DV[0] * t, DU[1] * s + DV[1] * t];
+const desertPoly = (pts: number[][]): PolyPoint[] => pts.map(([s, t, ...rest]) => [...desertPoint(s!, t!), ...rest]);
+
+/** La península del desierto (se une a la isla por un cañón que cruza la cordillera). */
+export const DESERT = { center: desertPoint(212, 0), radius: 80, floor: 2.5 };
+
+/** Pista de tierra: [x, z, altura]. Cruza la cordillera por un cañón y baja al oasis. */
+export const DESERT_ROAD = {
+  points: desertPoly([
+    [97, 0, 0],
+    [112, 0, 1.6],
+    [128, 0, 3.4],
+    [146, 0, 4],
+    [162, 3, 3],
+    [178, 9, 2.5],
+    [196, 9, 2.5],
+    [208, 2, 2.5],
+  ]),
+  width: 7,
+};
+
+/** Oasis: explanada con palmeras alrededor de una laguna poco profunda. */
+export const OASIS = { position: desertPoint(226, -6), radius: 9, plaza: 17, water: DESERT.floor - 0.5 };
+
+/**
+ * Mesetas de roca roja: [s, t, radio de la cima, altura]. La "Mesa del Águila" tiene una rampa
+ * de tierra por un costado (sube en 4L) con bandera y logro arriba.
+ */
+export const MESAS: { position: [number, number]; radius: number; height: number; ramp?: { dir: [number, number]; length: number; width: number } }[] = [
+  { position: desertPoint(244, 38), radius: 11, height: 11, ramp: { dir: (() => { const [x, z] = desertPoint(-1, -0.35); const l = Math.hypot(x, z); return [x / l, z / l] as [number, number]; })(), length: 40, width: 8 } },
+  { position: desertPoint(186, -44), radius: 9, height: 13 },
+  { position: desertPoint(170, 40), radius: 6, height: 15 },
+  { position: desertPoint(258, -30), radius: 7, height: 9 },
+  { position: desertPoint(214, -58), radius: 4, height: 8 },
+];
+export const EAGLE_MESA = MESAS[0]!;
+
+/** Aparición en la pista del desierto, mirando hacia el cañón. */
+export const DESERT_SPAWN = { position: [...desertPoint(112, 0)] as [number, number], yaw: Math.atan2(DU[0], DU[1]) };
+
+/** ¿(x, z) está en la zona del desierto (o su cañón de entrada)? */
+export function inDesert(x: number, z: number, margin = 0) {
+  return Math.hypot(x - DESERT.center[0], z - DESERT.center[1]) < DESERT.radius + margin;
+}
+
+/** ¿Está el punto en la pista del desierto (o la explanada del oasis)? */
+export function onDesertRoad(x: number, z: number, margin = 0) {
+  if (Math.hypot(x - OASIS.position[0], z - OASIS.position[1]) < OASIS.plaza + margin) return true;
+  return polyNearest(DESERT_ROAD.points, x, z).d < DESERT_ROAD.width / 2 + margin;
+}
+
 // ── Lodazales ───────────────────────────────────────────────────
 
 /**
@@ -515,6 +576,11 @@ export function isFreeSpot(x: number, z: number, margin = 0): boolean {
     const rv = riverNearest(x, z);
     if (rv.d < rv.bed + 2 + margin) return false;
     if (Math.hypot(x - SUMMIT.position[0], z - SUMMIT.position[1]) < SUMMIT.radius + 3 + margin) return false;
+  }
+  // Desierto: pista, oasis y mesetas.
+  if (Math.hypot(x - DESERT.center[0], z - DESERT.center[1]) < DESERT.radius + 70) {
+    if (onDesertRoad(x, z, 4 + margin)) return false;
+    for (const m of MESAS) if (Math.hypot(x - m.position[0], z - m.position[1]) < m.radius + 8 + margin) return false;
   }
   // Sin árboles en los arcos del rally.
   for (const c of RALLY.checkpoints) if (Math.hypot(x - c[0], z - c[1]) < 10 + margin) return false;

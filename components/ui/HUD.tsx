@@ -13,6 +13,7 @@ import { AchievementToasts, MissionTracker } from "./Progress";
 import { useIsTouch } from "./TouchControls";
 import MobileHUD from "./MobileHUD";
 import GearBadge from "./GearBadge";
+import PedalMeter from "./PedalMeter";
 import StuntPopup from "./StuntPopup";
 import Intro from "./Intro";
 import TourCard, { TourButton } from "./TourCard";
@@ -60,6 +61,7 @@ function Speedometer() {
         </span>
       )}
       <GearBadge gear={gear} />
+      <PedalMeter />
       <p className="flex items-baseline gap-1">
         <span className="font-display text-4xl font-bold tabular-nums">{speed}</span>
         <span className="text-xs font-bold text-ink/50">km/h</span>
@@ -156,6 +158,18 @@ function TeleportMenu() {
       >
         ⛰️ Sierra
       </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          teleport("desierto");
+          setOpen(false);
+          e.currentTarget.blur();
+        }}
+        className="rounded-full bg-white/85 px-3 py-1 text-xs font-bold text-ink shadow transition hover:-translate-y-0.5 hover:bg-white"
+        style={{ borderBottom: "3px solid #e0a64a" }}
+      >
+        🏜️ Desierto
+      </button>
       </div>
     </nav>
   );
@@ -196,7 +210,7 @@ export function ControlsHelp({ visible }: { visible: boolean }) {
   return (
     <div className="pointer-events-none max-w-md rounded-2xl bg-white/90 p-3 text-xs leading-7 text-ink shadow-lg backdrop-blur">
       <p>
-        <span className="kbd">W</span> <span className="kbd">S</span> acelerar / frenar · <span className="kbd">A</span> <span className="kbd">D</span> girar ·{" "}
+        <span className="kbd">W</span> <span className="kbd">S</span> acelerar / frenar (mantén para más) · <span className="kbd">A</span> <span className="kbd">D</span> girar ·{" "}
         <span className="kbd">Espacio</span> freno de mano (pone / quita) · en el aire <span className="kbd">Espacio</span>+<span className="kbd">A</span>/<span className="kbd">D</span> giro, +<span className="kbd">W</span>/<span className="kbd">S</span> mortal
       </p>
       <p>

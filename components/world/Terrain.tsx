@@ -13,9 +13,9 @@ import {
   PlaneGeometry,
   type WebGLProgramParametersWithUniforms,
 } from "three";
-import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, ROAD_WIDTH, TRAIL, seededRandom, trailDistance, CREEK, creekDistance, mudAt, SIERRA, SIERRA_TRAIL, SIERRA_PLAZA, SUMMIT, onSierraRoad, polyNearest, riverNearest } from "@/lib/world";
+import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, ROAD_WIDTH, TRAIL, seededRandom, trailDistance, CREEK, creekDistance, mudAt, SIERRA, SIERRA_TRAIL, SIERRA_PLAZA, SUMMIT, onSierraRoad, polyNearest, riverNearest, DESERT, OASIS, onDesertRoad } from "@/lib/world";
 import { envState } from "@/lib/environment";
-import { BEACH_START, TERRAIN_SEGMENTS, TERRAIN_SIZE, effectiveRadius, heightAt, heightfieldData } from "@/lib/terrain";
+import { BEACH_START, TERRAIN_SEGMENTS, TERRAIN_SIZE, desertWeight, effectiveRadius, heightAt, heightfieldData } from "@/lib/terrain";
 
 /** Suelo low-poly con colores por triángulo: césped, roca en pendientes, nieve en cimas y arena. */
 function Ground() {
@@ -39,6 +39,13 @@ function Ground() {
     const pebbleDark = new Color("#7d7262");
     const mud = new Color("#8a6a45");
     const wetMud = new Color("#5b4128");
+    const duneA = new Color("#efcd8c");
+    const duneB = new Color("#e8c27c");
+    const duneShade = new Color("#d6a865");
+    const redRock = new Color("#c0673f");
+    const redRockDark = new Color("#a4512f");
+    const mesaTop = new Color("#c98d5b");
+    const oasisGrass = new Color("#5fb94a");
     const c = new Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -68,15 +75,28 @@ function Ground() {
             Math.hypot(cx - SUMMIT.position[0], cz - SUMMIT.position[1]) < SUMMIT.radius ||
             onSierraRoad(cx, cz, 1.2) ||
             Math.hypot(cx - SIERRA_PLAZA.position[0], cz - SIERRA_PLAZA.position[1]) < SIERRA_PLAZA.radius + 1));
+      const nearDesert = r > RING_RADIUS && Math.hypot(cx - DESERT.center[0], cz - DESERT.center[1]) < DESERT.radius + 70;
+      const wd = nearDesert ? desertWeight(cx, cz) : 0;
+      const desertRoad = nearDesert && onDesertRoad(cx, cz, 0.8);
       const creek = r < 100 ? creekDistance(cx, cz).d : 99;
       const mudK = r < 100 ? mudAt(cx, cz) : 0;
-      if (river && river.d < river.bed + 1) c.copy(n < 0.5 ? pebble : pebbleDark);
+      const dOasis = wd > 0 ? Math.hypot(cx - OASIS.position[0], cz - OASIS.position[1]) : 99;
+      if (dOasis < OASIS.radius + 1.5) c.copy(n < 0.5 ? pebble : wetMud);
+      else if (desertRoad && dOasis > OASIS.plaza - 1) c.copy(n < 0.5 ? dirt : dirtDark);
+      else if (dOasis < OASIS.plaza + 2) c.copy(n < 0.5 ? oasisGrass : grassC);
+      else if (wd > 0.45 + (n - 0.5) * 0.3 && er < BEACH_START - 3) {
+        // Desierto: roca roja a franjas en las paredes de las mesetas, arena en las dunas.
+        if (h > DESERT.floor + 6 && slope < 0.35) c.copy(mesaTop).multiplyScalar(0.94 + n * 0.1);
+        else if (h > DESERT.floor + 3.5 && slope > 0.55) c.copy(Math.floor(h / 1.3) % 2 ? redRock : redRockDark);
+        else if (slope > 0.5) c.copy(duneShade);
+        else c.copy(n < 0.5 ? duneA : duneB);
+      } else if (river && river.d < river.bed + 1) c.copy(n < 0.5 ? pebble : pebbleDark);
       else if (river && river.d < river.bed + 2.5 && h < river.water + 1.5) c.copy(n < 0.6 ? mud : dirtDark);
       else if (mudK > 0.35) c.copy(n < 0.5 ? wetMud : mud).multiplyScalar(0.8);
       else if (mudK > 0.05) c.copy(n < 0.6 ? mud : dirtDark);
       else if (creek < CREEK.bed + 1) c.copy(n < 0.5 ? pebble : pebbleDark);
       else if (creek < CREEK.bed + 3.5) c.copy(n < 0.6 ? mud : dirtDark);
-      else if (onTrail) c.copy(n < 0.5 ? dirt : dirtDark);
+      else if (onTrail || desertRoad) c.copy(n < 0.5 ? dirt : dirtDark);
       else if (er < BEACH_START - 3 && h > 15.5 + n * 2) c.copy(snow);
       else if (er < BEACH_START - 3 && (slope > 0.75 || h > 11)) c.copy(n < 0.5 ? rock : rockDark);
       else if (er < BEACH_START - 3 && h > 4) c.copy(n < 0.5 ? dryGrass : grassB);
@@ -135,7 +155,7 @@ function DistantIslands() {
       const a = (i / 14) * Math.PI * 2 + rand() * 0.3;
       const r = 300 + rand() * 120;
       return { x: Math.cos(a) * r, z: Math.sin(a) * r, s: 18 + rand() * 30, h: 0.6 + rand() * 1.2, hue: rand() };
-    });
+    }).filter((it) => Math.hypot(it.x - DESERT.center[0], it.z - DESERT.center[1]) > DESERT.radius + 70);
   }, []);
   return (
     <group>
@@ -264,7 +284,7 @@ function TerrainColliders() {
       });
     };
     const coast = BEACH_START + 7;
-    return [...ring(0, 0, ISLAND_RADIUS + 3, 60), ...ring(SIERRA.center[0], SIERRA.center[1], SIERRA.radius + 5, 40)].filter((w) => effectiveRadius(w.pos[0], w.pos[2]) > coast - 3);
+    return [...ring(0, 0, ISLAND_RADIUS + 3, 60), ...ring(SIERRA.center[0], SIERRA.center[1], SIERRA.radius + 5, 40), ...ring(DESERT.center[0], DESERT.center[1], DESERT.radius + 5, 44)].filter((w) => effectiveRadius(w.pos[0], w.pos[2]) > coast - 3);
   }, []);
 
   return (

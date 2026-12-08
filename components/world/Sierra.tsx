@@ -274,7 +274,7 @@ function RiverWater() {
 }
 
 /** Letrero de madera sobre dos postes, mirando hacia `yaw`. */
-function Sign({ position, yaw, title, sub }: { position: [number, number]; yaw: number; title: string; sub?: string }) {
+export function Sign({ position, yaw, title, sub }: { position: [number, number]; yaw: number; title: string; sub?: string }) {
   const tex = useMemo(() => woodSignTexture(title, sub), [title, sub]);
   const y = heightAt(position[0], position[1]);
   return (

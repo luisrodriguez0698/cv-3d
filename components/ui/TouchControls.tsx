@@ -21,12 +21,17 @@ export function useIsTouch() {
 
 /** Estado de cada control táctil; se combina en `touch` en cada cambio. */
 const pressed = { left: false, right: false, gas: false, brake: false };
+/** Cuánto se pisa cada pedal (0..1): depende de dónde está el dedo (abajo suave, arriba a fondo). */
+const pedalAmount = { gas: 0, brake: 0 };
 
 function syncTouch() {
   touch.steer = (pressed.left ? 1 : 0) - (pressed.right ? 1 : 0);
-  touch.throttle = (pressed.gas ? 1 : 0) - (pressed.brake ? 1 : 0);
+  touch.throttle = (pressed.gas ? pedalAmount.gas : 0) - (pressed.brake ? pedalAmount.brake : 0);
   touch.active = pressed.left || pressed.right || pressed.gas || pressed.brake;
 }
+
+/** Pisada mínima (dedo en la parte de abajo del pedal) y a fondo (arriba). */
+const PEDAL_MIN = 0.35;
 
 const buzz = () => {
   if ("vibrate" in navigator) navigator.vibrate(8);
@@ -94,19 +99,49 @@ function Arrow({ dir }: { dir: "left" | "right" }) {
   );
 }
 
-/** Pedal con estrías (freno / acelerador). */
+/**
+ * Pedal con estrías (freno / acelerador). Es analógico: tocando abajo se pisa suave y arriba a
+ * fondo; deslizando el dedo mientras se mantiene, se dosifica (el relleno muestra cuánto).
+ */
 function Pedal({ kind }: { kind: "gas" | "brake" }) {
   const gas = kind === "gas";
+  const [amount, setAmount] = useState(0);
+  const update = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const up = 1 - Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    const v = PEDAL_MIN + (1 - PEDAL_MIN) * Math.min(1, up / 0.85);
+    pedalAmount[kind] = v;
+    setAmount(v);
+    syncTouch();
+  };
+  const release = () => {
+    pressed[kind] = false;
+    pedalAmount[kind] = 0;
+    setAmount(0);
+    syncTouch();
+  };
   return (
-    <Hold
-      label={gas ? "Acelerar" : "Frenar / marcha atrás"}
-      onChange={(d) => {
-        pressed[kind] = d;
-        syncTouch();
-      }}
-      className={`relative flex flex-col items-center justify-end overflow-hidden rounded-2xl pb-[6%] ring-2 backdrop-blur-sm ${gas ? "bg-mint/25 ring-mint/70" : "bg-coral/25 ring-coral/70"}`}
+    <button
+      type="button"
+      aria-label={gas ? "Acelerar (más arriba, más fuerte)" : "Frenar / marcha atrás (más arriba, más fuerte)"}
+      className={`pointer-events-auto relative flex touch-none flex-col items-center justify-end overflow-hidden rounded-2xl pb-[6%] ring-2 backdrop-blur-sm select-none transition-[transform,filter] duration-75 ${amount ? "scale-95 brightness-125" : ""} ${gas ? "bg-mint/25 ring-mint/70" : "bg-coral/25 ring-coral/70"}`}
       style={{ width: "var(--pedal-w)", height: gas ? "var(--pedal-gas-h)" : "var(--pedal-brake-h)" }}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        buzz();
+        pressed[kind] = true;
+        update(e);
+      }}
+      onPointerMove={(e) => {
+        if (pressed[kind]) update(e);
+      }}
+      onPointerUp={release}
+      onPointerCancel={release}
+      onLostPointerCapture={release}
+      onContextMenu={(e) => e.preventDefault()}
     >
+      {/* Cuánto se está pisando */}
+      <span aria-hidden className={`absolute inset-x-0 bottom-0 transition-[height] duration-75 ${gas ? "bg-mint/55" : "bg-coral/55"}`} style={{ height: `${amount * 100}%` }} />
       {/* Estrías antideslizantes */}
       <span
         aria-hidden
@@ -114,7 +149,7 @@ function Pedal({ kind }: { kind: "gas" | "brake" }) {
         style={{ background: "repeating-linear-gradient(180deg, rgba(255,255,255,0.55) 0 4px, transparent 4px 11px)" }}
       />
       <span className="relative font-display text-[clamp(10px,2.6vh,14px)] font-bold tracking-wider text-white uppercase drop-shadow">{gas ? "Gas" : "Freno"}</span>
-    </Hold>
+    </button>
   );
 }
 

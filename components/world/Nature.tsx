@@ -19,19 +19,20 @@ import {
   MeshStandardMaterial,
   Object3D,
 } from "three";
-import { ISLAND_RADIUS, LAMPS, SIERRA, isFreeSpot, seededRandom } from "@/lib/world";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { DESERT, DESERT_ROAD, ISLAND_RADIUS, LAMPS, OASIS, SIERRA, isFreeSpot, seededRandom } from "@/lib/world";
 import { carState } from "@/lib/carState";
 import { envState } from "@/lib/environment";
 import { glowTexture } from "@/lib/canvasTexture";
-import { BEACH_START, effectiveRadius, heightAt } from "@/lib/terrain";
+import { BEACH_START, desertWeight, effectiveRadius, heightAt } from "@/lib/terrain";
 import { emitParticles } from "./fx/Particles";
 import { useGame, type Quality } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
 
-const COUNTS: Record<Quality, { trees: number; rocks: number; bushes: number }> = {
-  high: { trees: 260, rocks: 70, bushes: 220 },
-  medium: { trees: 180, rocks: 50, bushes: 140 },
-  low: { trees: 110, rocks: 30, bushes: 70 },
+const COUNTS: Record<Quality, { trees: number; rocks: number; bushes: number; cacti: number }> = {
+  high: { trees: 260, rocks: 70, bushes: 220, cacti: 70 },
+  medium: { trees: 180, rocks: 50, bushes: 140, cacti: 50 },
+  low: { trees: 110, rocks: 30, bushes: 70, cacti: 30 },
 };
 
 /** Velocidad (m/s) a partir de la cual el coche derriba cada cosa. */
@@ -44,7 +45,7 @@ export interface TreeData {
   y: number;
   z: number;
   s: number;
-  kind: 0 | 1; // 0 = pino (cono), 1 = frondoso (icosaedro)
+  kind: 0 | 1 | 2 | 3; // 0 = pino (cono), 1 = frondoso (icosaedro), 2 = palmera, 3 = cactus
   color: Color;
 }
 
@@ -55,6 +56,32 @@ const trunkGeo = new CylinderGeometry(0.22, 0.32, 2.2, 6);
 const pineGeo = new ConeGeometry(1.7, 4.4, 7);
 const roundGeo = new IcosahedronGeometry(1.9, 0);
 const trunkMat = new MeshStandardMaterial({ color: "#8a5a3c", flatShading: true, roughness: 1 });
+// Palmera: tronco alto y delgado, copa de hojas en abanico (conos aplanados y caídos).
+const palmTrunkGeo = new CylinderGeometry(0.16, 0.26, 6, 6).translate(0, 3, 0);
+const palmTrunkMat = new MeshStandardMaterial({ color: "#9b7a52", flatShading: true, roughness: 1 });
+const palmCrownGeo = (() => {
+  const parts = [];
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2;
+    // Cada hoja: cono muy aplanado que sale del centro y cae hacia fuera.
+    const leaf = new ConeGeometry(0.45, 3, 4).rotateZ(-Math.PI / 2 - 0.45).scale(1, 0.25, 1).translate(1.35, -0.45, 0).rotateY(a);
+    parts.push(leaf.toNonIndexed());
+  }
+  parts.push(new IcosahedronGeometry(0.42, 0).toNonIndexed());
+  return mergeGeometries(parts)!;
+})();
+// Cactus (saguaro): tronco y dos brazos en forma de U.
+const cactusGeo = (() => {
+  const body = new CylinderGeometry(0.32, 0.36, 3, 8).translate(0, 1.5, 0);
+  const top = new IcosahedronGeometry(0.32, 1).translate(0, 3, 0);
+  const armL1 = new CylinderGeometry(0.2, 0.2, 0.75, 6).rotateZ(Math.PI / 2).translate(-0.62, 1.3, 0);
+  const armL2 = new CylinderGeometry(0.2, 0.22, 1.1, 6).translate(-0.95, 1.8, 0);
+  const armL3 = new IcosahedronGeometry(0.2, 0).translate(-0.95, 2.35, 0);
+  const armR1 = new CylinderGeometry(0.18, 0.18, 0.6, 6).rotateZ(Math.PI / 2).translate(0.55, 1.9, 0);
+  const armR2 = new CylinderGeometry(0.18, 0.2, 0.8, 6).translate(0.82, 2.25, 0);
+  const armR3 = new IcosahedronGeometry(0.18, 0).translate(0.82, 2.65, 0);
+  return mergeGeometries([body, top, armL1, armL2, armL3, armR1, armR2, armR3].map((g) => (g.index ? g.toNonIndexed() : g)))!;
+})();
 const postGeo = new CylinderGeometry(0.09, 0.14, 4.4, 6);
 const bulbGeo = new IcosahedronGeometry(0.34, 1);
 const postMat = new MeshStandardMaterial({ color: "#2c2838", roughness: 0.6, metalness: 0.4 });
@@ -106,6 +133,37 @@ export function useTrees(): TreeData[] {
       const color = new Color(TREE_COLORS[Math.floor(rand() * 3)]).multiplyScalar(0.85);
       out.push({ index: out.length, x, y, z, s: 0.9 + rand() * 0.8, kind: 0, color });
     }
+    // Oasis: palmeras alrededor de la laguna.
+    const palms = 16;
+    const roadEnd = DESERT_ROAD.points[DESERT_ROAD.points.length - 1]!;
+    const entry = Math.atan2(roadEnd[1]! - OASIS.position[1], roadEnd[0]! - OASIS.position[0]);
+    for (let i = 0; i < palms; i++) {
+      const a = (i / palms) * Math.PI * 2 + rand() * 0.25;
+      const r = OASIS.radius + 2.5 + rand() * 4.5;
+      const x = OASIS.position[0] + Math.cos(a) * r;
+      const z = OASIS.position[1] + Math.sin(a) * r;
+      // Deja libre la entrada de la pista.
+      if (Math.abs(Math.atan2(Math.sin(a - entry), Math.cos(a - entry))) < 0.5) continue;
+      const color = new Color(["#3f9e3a", "#4cae42", "#5bbb48"][i % 3]!);
+      out.push({ index: out.length, x, y: heightAt(x, z), z, s: 0.85 + rand() * 0.35, kind: 2, color });
+    }
+    // Cactus repartidos por las dunas (no en las mesetas ni en la pista).
+    const cacti = COUNTS[quality].cacti;
+    const cStart = out.length;
+    guard = 0;
+    while (out.length < cStart + cacti && guard++ < 20000) {
+      const a = rand() * Math.PI * 2;
+      const r = Math.sqrt(rand()) * (DESERT.radius - 8);
+      const x = DESERT.center[0] + Math.cos(a) * r;
+      const z = DESERT.center[1] + Math.sin(a) * r;
+      if (desertWeight(x, z) < 0.9 || effectiveRadius(x, z) > BEACH_START - 6 || !isFreeSpot(x, z, 2)) continue;
+      if (Math.hypot(x - OASIS.position[0], z - OASIS.position[1]) < OASIS.plaza + 4) continue;
+      const y = heightAt(x, z);
+      if (y > DESERT.floor + 7) continue;
+      if (out.some((t) => Math.hypot(t.x - x, t.z - z) < 6)) continue;
+      const color = new Color(rand() < 0.5 ? "#4f8f3e" : "#5d9c48");
+      out.push({ index: out.length, x, y, z, s: 0.75 + rand() * 0.6, kind: 3, color });
+    }
     return out;
   }, [quality]);
 }
@@ -137,11 +195,47 @@ function Trees({ trees }: { trees: TreeData[] }) {
   const trunks = useRef<InstancedMesh>(null);
   const pines = useRef<InstancedMesh>(null);
   const round = useRef<InstancedMesh>(null);
+  const palmTrunks = useRef<InstancedMesh>(null);
+  const palmCrowns = useRef<InstancedMesh>(null);
+  const cacti = useRef<InstancedMesh>(null);
+  const woodList = useMemo(() => trees.filter((t) => t.kind <= 1), [trees]);
   const pineList = useMemo(() => trees.filter((t) => t.kind === 0), [trees]);
   const roundList = useMemo(() => trees.filter((t) => t.kind === 1), [trees]);
+  const palmList = useMemo(() => trees.filter((t) => t.kind === 2), [trees]);
+  const cactusList = useMemo(() => trees.filter((t) => t.kind === 3), [trees]);
 
-  useInstances(trunks, trees.length, (o, i) => {
-    const t = trees[i]!;
+  // Las palmeras se inclinan un poco (cada una hacia un lado); la copa sigue a la punta del tronco.
+  const lean = (t: TreeData) => ({ rx: Math.sin(t.x * 1.7) * 0.16, rz: Math.cos(t.z * 1.3) * 0.16 });
+  useInstances(palmTrunks, palmList.length, (o, i) => {
+    const t = palmList[i]!;
+    const { rx, rz } = lean(t);
+    o.position.set(t.x, t.y, t.z);
+    o.rotation.set(rx, 0, rz);
+    o.scale.setScalar(t.s);
+    if (broken.has(t.index)) hide(o);
+  });
+  useInstances(palmCrowns, palmList.length, (o, i) => {
+    const t = palmList[i]!;
+    const { rx, rz } = lean(t);
+    const h = 6 * t.s;
+    // Punta del tronco tras inclinarlo (rotación X y luego Z, en orden XYZ).
+    o.position.set(t.x - Math.sin(rz) * h, t.y + Math.cos(rx) * Math.cos(rz) * h, t.z + Math.sin(rx) * Math.cos(rz) * h);
+    o.rotation.set(rx, t.x, rz);
+    o.scale.setScalar(t.s);
+    if (broken.has(t.index)) hide(o);
+    return t.color;
+  });
+  useInstances(cacti, cactusList.length, (o, i) => {
+    const t = cactusList[i]!;
+    o.position.set(t.x, t.y - 0.1, t.z);
+    o.rotation.y = t.x * 3.1;
+    o.scale.setScalar(t.s);
+    if (broken.has(t.index)) hide(o);
+    return t.color;
+  });
+
+  useInstances(trunks, woodList.length, (o, i) => {
+    const t = woodList[i]!;
     o.position.set(t.x, t.y + 1.1 * t.s, t.z);
     o.scale.set(t.s, t.s, t.s);
     if (broken.has(t.index)) hide(o);
@@ -165,7 +259,14 @@ function Trees({ trees }: { trees: TreeData[] }) {
 
   return (
     <group>
-      <instancedMesh ref={trunks} args={[trunkGeo, trunkMat, trees.length]} castShadow receiveShadow />
+      <instancedMesh ref={trunks} args={[trunkGeo, trunkMat, woodList.length]} castShadow receiveShadow />
+      <instancedMesh ref={palmTrunks} args={[palmTrunkGeo, palmTrunkMat, palmList.length]} castShadow />
+      <instancedMesh ref={palmCrowns} args={[palmCrownGeo, undefined, palmList.length]} castShadow>
+        <meshStandardMaterial flatShading roughness={0.85} />
+      </instancedMesh>
+      <instancedMesh ref={cacti} args={[cactusGeo, undefined, cactusList.length]} castShadow receiveShadow>
+        <meshStandardMaterial flatShading roughness={0.9} />
+      </instancedMesh>
       <instancedMesh ref={pines} args={[pineGeo, undefined, pineList.length]} castShadow receiveShadow>
         <meshStandardMaterial flatShading roughness={0.9} />
       </instancedMesh>
@@ -179,6 +280,22 @@ function Trees({ trees }: { trees: TreeData[] }) {
 /** Objeto 3D de un árbol suelto (para cuando lo derriban). Origen en la base. */
 function buildTree(t: TreeData): Object3D {
   const g = new Group();
+  if (t.kind === 2) {
+    const trunk = new Mesh(palmTrunkGeo, palmTrunkMat);
+    const crown = new Mesh(palmCrownGeo, new MeshStandardMaterial({ color: t.color, flatShading: true, roughness: 0.85 }));
+    crown.position.y = 6;
+    trunk.castShadow = crown.castShadow = true;
+    g.add(trunk, crown);
+    g.scale.setScalar(t.s);
+    return g;
+  }
+  if (t.kind === 3) {
+    const body = new Mesh(cactusGeo, new MeshStandardMaterial({ color: t.color, flatShading: true, roughness: 0.9 }));
+    body.castShadow = true;
+    g.add(body);
+    g.scale.setScalar(t.s);
+    return g;
+  }
   const trunk = new Mesh(trunkGeo, trunkMat);
   trunk.position.y = 1.1;
   trunk.castShadow = true;
@@ -267,7 +384,7 @@ export function BreakableColliders({ trees }: { trees: TreeData[] }) {
         {trees
           .filter((t) => !brokenTrees.has(t.index))
           .map((t) => (
-            <CylinderCollider key={t.index} args={[2, 0.45 * t.s]} position={[t.x, t.y + 2, t.z]} onCollisionEnter={onTree(t)} />
+            <CylinderCollider key={t.index} args={[2, (t.kind === 2 ? 0.3 : t.kind === 3 ? 0.38 : 0.45) * t.s]} position={[t.x, t.y + 2, t.z]} onCollisionEnter={onTree(t)} />
           ))}
       </RigidBody>
       <RigidBody type="fixed" colliders={false} name="lamps">

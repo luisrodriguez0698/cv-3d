@@ -29,7 +29,7 @@ import { autopilot, input, parking, sampleInput } from "@/lib/input";
 import { GEAR_FORCE, IDLE, LOW_RANGE, MAX_GEAR, clutchRpm, drivetrain, gearLabel, setGear, torqueAt, wheelRpm } from "@/lib/drivetrain";
 import { useGame } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
-import { RALLY, SIERRA_SPAWN, SPAWN, ZONES, ZONE_PAD_RADIUS, isOnRoad, mudAt, spawnForZone } from "@/lib/world";
+import { DESERT_SPAWN, RALLY, SIERRA_SPAWN, SPAWN, ZONES, ZONE_PAD_RADIUS, isOnRoad, mudAt, spawnForZone } from "@/lib/world";
 import { heightAt, waterAt } from "@/lib/terrain";
 import { useRally } from "@/store/useRally";
 
@@ -233,6 +233,8 @@ export default function Car() {
   const spots = useRef<(SpotLight | null)[]>([]);
   const tailLights = useRef<(PointLight | null)[]>([]);
   const brakeGlows = useRef<(Mesh | null)[]>([]);
+  /** Halos de las direccionales: [del. izq., del. der., tras. izq., tras. der.] (izq. = lado +X). */
+  const blinkGlows = useRef<(Mesh | null)[]>([]);
   const bodyRef = useRef<Group>(null);
   const shocks = useRef<(Group | null)[]>([]);
   const arms = useRef<(Mesh | null)[]>([]);
@@ -303,6 +305,7 @@ export default function Car() {
         pane.material = m.glass;
         pane.userData.state = 0;
       }
+    carState.glassBroken = 0;
     m.headlight.emissiveIntensity = 4;
     carState.health = MAX_HEALTH;
     carState.destroyed = false;
@@ -348,6 +351,17 @@ export default function Car() {
    * Cristales de una zona: 1 = se estrellan, 2 = se rompen en pedazos. El más cercano al golpe
    * recibe el nivel completo; el resto de la zona, uno menos.
    */
+  const updateGlassBroken = () => {
+    let total = 0;
+    let broken = 0;
+    for (const panes of Object.values(glass))
+      for (const pane of panes) {
+        total++;
+        if (pane.userData.state === 2) broken++;
+      }
+    carState.glassBroken = total ? broken / total : 0;
+  };
+
   const damageGlass = (region: Region, level: 1 | 2, hit: Vector3 | null, silent = false) => {
     const panes = glass[region];
     if (!panes.length) return;
@@ -371,6 +385,7 @@ export default function Car() {
       }
     }
     if (!silent && (cracked || shattered)) gameAudio.glass(shattered);
+    updateGlassBroken();
   };
 
   const destroy = (pushDir: Vector3) => {
@@ -523,11 +538,13 @@ export default function Car() {
 
     let engine = 0;
     let brake = 0;
+    // El freno también es progresivo (gatillo, pedal táctil o tecla mantenida).
+    const brakeFor = (amount: number) => TUNING.brakeForce * Math.min(1, 0.2 + 0.8 * amount);
     if (throttle > 0) {
-      if (speed < -0.5) brake = TUNING.brakeForce;
+      if (speed < -0.5) brake = brakeFor(throttle);
       else if (speed < TUNING.maxSpeed) engine = enginePower * throttle;
     } else if (throttle < 0) {
-      if (speed > 0.5) brake = TUNING.brakeForce;
+      if (speed > 0.5) brake = brakeFor(-throttle);
       else if (speed > -TUNING.maxReverse) engine = -enginePower * -throttle;
     } else {
       // Freno motor: más fuerte en marchas cortas y en 4L (para bajar cuestas despacio).
@@ -646,7 +663,7 @@ export default function Car() {
     carState.grounded = grounded >= 2;
     carState.drifting = grounded >= 2 && handbrake && !frozen && !dead && Math.abs(speed) > 6;
     // (En modo foto el coche está frenado, pero sin luces de freno que tiñan la foto.)
-    carState.braking = brake >= TUNING.brakeForce && !useGame.getState().photoMode;
+    carState.braking = brake >= TUNING.brakeForce * 0.2 && !useGame.getState().photoMode;
     carState.speed = speed;
   });
 
@@ -691,7 +708,9 @@ export default function Car() {
             ? { position: [rx, heightAt(rx, rz) + 1.6, rz] as [number, number, number], yaw: RALLY.start.yaw }
             : game.teleportTo === "sierra"
               ? { position: [SIERRA_SPAWN.position[0], heightAt(...SIERRA_SPAWN.position) + 1.6, SIERRA_SPAWN.position[1]] as [number, number, number], yaw: SIERRA_SPAWN.yaw }
-              : spawnForZone(game.teleportTo);
+              : game.teleportTo === "desierto"
+                ? { position: [DESERT_SPAWN.position[0], heightAt(...DESERT_SPAWN.position) + 1.6, DESERT_SPAWN.position[1]] as [number, number, number], yaw: DESERT_SPAWN.yaw }
+                : spawnForZone(game.teleportTo);
       placeCar(t.position, t.yaw);
       repair();
       recenterCamera();
@@ -758,14 +777,15 @@ export default function Car() {
     // Luces: faros, haces y luces traseras según el interruptor.
     const lightsOn = game.lightsOn && !carState.destroyed;
     m.headlight.emissiveIntensity = carState.destroyed ? 0 : lightsOn ? 7 : 0.35;
-    m.taillight.emissiveIntensity = carState.destroyed ? 0.2 : carState.braking ? 6 : lightsOn ? 2.6 : 0.7;
+    // (Valores moderados: muy altos, el tonemapping final las "quema" a blanco en vez de rojo.)
+    m.taillight.emissiveIntensity = carState.destroyed ? 0.2 : carState.braking ? 2.6 : lightsOn ? 1.5 : 0.6;
     // Faros: algo más intensos de noche (el ojo se adapta a la oscuridad).
     for (const s of spots.current) if (s) s.intensity = lightsOn ? 110 + envState.night * 60 : 0;
     // Reflejo rojo de las luces traseras en el suelo.
     // Desde la cabina se apaga: su brillo se reflejaba en el parabrisas como dos puntos rojos.
-    const tail = carState.destroyed || cameraControl.mode === "cockpit" ? 0 : carState.braking ? 8 : lightsOn ? 3 : 0;
+    const tail = carState.destroyed || cameraControl.mode === "cockpit" ? 0 : carState.braking ? 5 : lightsOn ? 2 : 0;
     for (const l of tailLights.current) if (l) l.intensity = tail;
-    const glow = carState.destroyed ? 0 : carState.braking ? 0.95 : lightsOn ? 0.35 : 0;
+    const glow = carState.destroyed ? 0 : carState.braking ? 0.7 : lightsOn ? 0.3 : 0;
     for (const gm of brakeGlows.current) {
       if (!gm) continue;
       gm.visible = glow > 0;
@@ -801,8 +821,14 @@ export default function Car() {
       bk.on = on;
       if (active || !on) gameAudio.blinker(on);
     }
-    m.blinkL.emissiveIntensity = on && (hazards || bk.side > 0) ? 6 : 0.25;
-    m.blinkR.emissiveIntensity = on && (hazards || bk.side < 0) ? 6 : 0.25;
+    const onL = on && (hazards || bk.side > 0);
+    const onR = on && (hazards || bk.side < 0);
+    m.blinkL.emissiveIntensity = onL ? 2 : 0.25;
+    m.blinkR.emissiveIntensity = onR ? 2 : 0.25;
+    // Halo ámbar (delante y detrás): se distingue aunque estén puestas las luces o se frene.
+    blinkGlows.current.forEach((g, i) => {
+      if (g) g.visible = (i % 2 === 0 ? onL : onR) && !carState.destroyed;
+    });
     // Underglow: luz neón real bajo el coche + resplandor en el suelo.
     const ug = UNDERGLOW_COLORS[game.underglow] ?? null;
     if (underLight.current) {
@@ -1008,9 +1034,24 @@ export default function Car() {
             <Wipers glass={glass} />
             {/* Resplandor de las calaveras (freno / luces) */}
             {[-0.8, 0.8].map((x, i) => (
-              <mesh key={x} ref={(el) => void (brakeGlows.current[i] = el)} position={[x, 0.5, -2.08]} rotation-y={Math.PI} visible={false} renderOrder={2}>
-                <planeGeometry args={[0.95, 0.95]} />
+              <mesh key={x} ref={(el) => void (brakeGlows.current[i] = el)} position={[x, 0.56, -2.08]} rotation-y={Math.PI} visible={false} renderOrder={2}>
+                <planeGeometry args={[0.7, 0.7]} />
                 <meshBasicMaterial map={glowTex} color="#ff2236" transparent opacity={0} blending={AdditiveBlending} depthWrite={false} toneMapped={false} />
+              </mesh>
+            ))}
+            {/* Halo de las direccionales, encima del de las calaveras */}
+            {(
+              [
+                [0.64, 0.27, 2.1, 0],
+                [-0.64, 0.27, 2.1, 0],
+                [0.8, 0.28, -2.09, Math.PI],
+                [-0.8, 0.28, -2.09, Math.PI],
+              ] as const
+            ).map(([x, y, z, ry], i) => (
+              <mesh key={i} ref={(el) => void (blinkGlows.current[i] = el)} position={[x, y, z]} rotation-y={ry} visible={false} renderOrder={3}>
+                <planeGeometry args={[1, 1]} />
+                {/* Mezcla normal (no aditiva): sobre el rojo de las calaveras sigue viéndose ámbar, no blanco. */}
+                <meshBasicMaterial map={glowTex} color="#ff8a00" transparent opacity={0.9} depthWrite={false} toneMapped={false} />
               </mesh>
             ))}
           </group>
@@ -1045,7 +1086,7 @@ export default function Car() {
           ))}
           {/* Luces traseras: reflejo rojo real detrás del coche. */}
           {[-0.85, 0.85].map((x, i) => (
-            <pointLight key={x} ref={(el) => void (tailLights.current[i] = el)} position={[x, 0.45, -2.2]} color="#ff2030" intensity={0} distance={6} decay={1.8} />
+            <pointLight key={x} ref={(el) => void (tailLights.current[i] = el)} position={[x, 0.3, -2.75]} color="#ff2030" intensity={0} distance={6} decay={1.8} />
           ))}
           {/* Underglow: luz bajo el chasis, tira emisiva y resplandor en el suelo. */}
           <pointLight ref={underLight} position={[0, -0.32, 0]} color="#00e5ff" intensity={0} distance={6} decay={1.6} />
