@@ -20,6 +20,8 @@ export const cameraControl = {
   introT: 0,
   /** Persecución (detrás) o desde el asiento del conductor (tecla V). */
   mode: "chase" as "chase" | "cockpit",
+  /** Cámara de dron (al terminar una carrera): vuela alrededor de un coche. null = el propio. */
+  drone: { active: false, target: null as string | null },
 };
 
 /** Cambia entre la cámara de persecución y la del asiento del conductor. */

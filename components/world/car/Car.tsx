@@ -31,7 +31,8 @@ import { GEAR_FORCE, IDLE, LOW_RANGE, MAX_GEAR, clutchRpm, drivetrain, gearLabel
 import { useGame } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
 import { useMP } from "@/lib/multiplayer";
-import { VEHICLES } from "@/lib/garage";
+import { RACE_TUNING, VEHICLES } from "@/lib/garage";
+import { useRace } from "@/lib/race";
 import { DESERT_SPAWN, RALLY, SIERRA_SPAWN, SPAWN, ZONES, ZONE_PAD_RADIUS, isOnRoad, mudAt, spawnForZone } from "@/lib/world";
 import { heightAt, waterAt } from "@/lib/terrain";
 import { useRally } from "@/store/useRally";
@@ -254,10 +255,13 @@ export default function Car() {
   // Objetivos de los faros: puntos delante del coche (hijos del chasis).
   const spotTargets = useMemo(() => [new Object3D(), new Object3D()], []);
   const m = useCarMaterials();
-  const cfg = useMP((s) => s.car);
+  const baseCfg = useMP((s) => s.car);
+  // En carrera se corre con el vehículo elegido en el lobby (con los colores del garaje) y ajustes equilibrados.
+  const raceCar = useRace((s) => s.raceCar);
+  const cfg = useMemo(() => (raceCar ? { ...baseCfg, type: raceCar } : baseCfg), [baseCfg, raceCar]);
   // Manejo y colores del vehículo elegido en el garaje.
   useEffect(() => {
-    Object.assign(TUNING, TUNING_BASE, VEHICLES[cfg.type].tuning);
+    Object.assign(TUNING, TUNING_BASE, raceCar ? RACE_TUNING[cfg.type] : VEHICLES[cfg.type].tuning);
     applyCarColors(m, cfg);
     const c = controller.current;
     if (c)
@@ -266,7 +270,7 @@ export default function Car() {
         c.setWheelMaxSuspensionTravel(i, TUNING.maxTravel);
         c.setWheelFrictionSlip(i, TUNING.frictionSlip);
       }
-  }, [cfg, m]);
+  }, [cfg, m, raceCar]);
   // Pintura elegida en el panel de la sala (también la ven los demás jugadores).
   useEffect(() => {
     const apply = (c: string) => m.paint.color.set(c || PAINT_COLOR);

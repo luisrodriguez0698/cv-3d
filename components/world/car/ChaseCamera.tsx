@@ -1,5 +1,6 @@
 "use client";
 
+import { remoteMotion } from "@/lib/carHits";
 import { useEffect, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Euler, PerspectiveCamera, Quaternion, Vector3 } from "three";
@@ -130,6 +131,7 @@ export default function ChaseCamera() {
   const camera = useThree((s) => s.camera) as PerspectiveCamera;
   const yaw = useRef<number | null>(null);
   const initialized = useRef(false);
+  const droneAngle = useRef<number | null>(null);
   useOrbitInput();
 
   useFrame((_, rawDelta) => {
@@ -167,6 +169,31 @@ export default function ChaseCamera() {
       if (t >= 1) game.setIntro("done");
       return;
     }
+
+    // ── Dron (al terminar una carrera): vuela en círculos alrededor del coche que se está viendo ──
+    if (cc.drone.active) {
+      const other = cc.drone.target ? remoteMotion.get(cc.drone.target) : undefined;
+      const tx = other?.x ?? p.x;
+      const ty = other?.y ?? p.y;
+      const tz = other?.z ?? p.z;
+      if (droneAngle.current === null) droneAngle.current = Math.atan2(camera.position.z - tz, camera.position.x - tx);
+      droneAngle.current += dt * 0.22;
+      const a = droneAngle.current;
+      const r = 20 + Math.sin(performance.now() / 4000) * 4;
+      _desired.set(tx + Math.cos(a) * r, ty + 9 + Math.sin(performance.now() / 5200) * 2.5, tz + Math.sin(a) * r);
+      _desired.y = Math.max(_desired.y, heightAt(_desired.x, _desired.z) + 4);
+      camera.position.lerp(_desired, 1 - Math.exp(-2.2 * dt));
+      _lookCurrent.lerp(_look.set(tx, ty + 1, tz), 1 - Math.exp(-5 * dt));
+      camera.lookAt(_lookCurrent);
+      setNear(camera, NEAR.chase);
+      if (Math.abs(camera.fov - 55) > 0.05) {
+        camera.fov += (55 - camera.fov) * (1 - Math.exp(-3 * dt));
+        camera.updateProjectionMatrix();
+      }
+      initialized.current = false;
+      return;
+    }
+    droneAngle.current = null;
 
     // Rumbo base: detrás del coche, con algo de retraso (más en el aire o derrapando).
     if (yaw.current === null) yaw.current = carState.yaw;

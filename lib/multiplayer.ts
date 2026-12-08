@@ -180,11 +180,11 @@ function sendRaw(obj: unknown) {
 }
 
 /** Datos extra del perfil que mantienen otros módulos (voz). */
-export const profileExtra = { voice: false };
+export const profileExtra = { voice: false, raceType: null as CarConfig["type"] | null };
 
 export function sendProfile() {
   const s = useMP.getState();
-  if (s.status === "online" && s.name.trim()) sendRaw({ t: "profile", name: s.name.trim(), color: s.color, car: encodeCar(s.car), voice: profileExtra.voice });
+  if (s.status === "online" && s.name.trim()) sendRaw({ t: "profile", name: s.name.trim(), color: s.color, car: encodeCar(profileExtra.raceType ? { ...s.car, type: profileExtra.raceType } : s.car), voice: profileExtra.voice });
 }
 
 /** Estado del coche propio: [x, y, z, qx, qy, qz, qw, velocidad, volante, banderas]. */

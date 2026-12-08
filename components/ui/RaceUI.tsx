@@ -2,12 +2,37 @@
 
 import { useEffect, useState } from "react";
 import { useMP } from "@/lib/multiplayer";
-import { RACE_COUNTDOWN, TRACKS, TRACK_IDS, isHost, lapsFor, leaveRace, openLobby, raceClock, setConfig, setReady, standings, startRace, useRace, type DamageMode } from "@/lib/race";
+import {
+  RACE_COUNTDOWN,
+  TRACKS,
+  TRACK_IDS,
+  bestTime,
+  goVote,
+  isHost,
+  lapsFor,
+  leaveRace,
+  me,
+  pickCar,
+  raceClock,
+  restartRace,
+  setConfig,
+  setReady,
+  standings,
+  startRace,
+  useRace,
+  vote,
+  type DamageMode,
+  type TrackId,
+  type Vote,
+} from "@/lib/race";
 import { envLabel } from "@/lib/envSync";
+import { RACE_STATS, VEHICLES, VEHICLE_TYPES } from "@/lib/garage";
+import { cameraControl } from "@/lib/cameraControl";
 
 /**
- * Interfaz de las carreras en línea: lobby (pista, vueltas, daños, choques y "listo"),
- * marcador en pantalla (posición, vuelta, tiempo, cuenta regresiva) y podio final.
+ * Interfaz de las carreras (mundo de carreras): lobby (pista, vueltas, daños, vehículo, listo),
+ * cuenta regresiva, marcador, cámara de dron al terminar, podio con tiempo de espera y votación
+ * de la siguiente pista. Sirve para la contrarreloj (solo) y para las carreras de la sala.
  */
 
 export const fmtTime = (t: number) => {
@@ -21,8 +46,19 @@ function usePlayerInfo() {
   const selfId = useMP((s) => s.selfId);
   const name = useMP((s) => s.name);
   const color = useMP((s) => s.color);
-  return (id: string) => (id === selfId ? { name: name.trim() || "Tú", color, me: true } : { ...(players.find((p) => p.id === id) ?? { name: "?", color: "#999" }), me: false });
+  return (id: string) => (id === selfId || id === "solo" ? { name: name.trim() || "Tú", color, me: true } : { ...(players.find((p) => p.id === id) ?? { name: "?", color: "#999" }), me: false });
 }
+
+/** Re-renderiza cada `ms` (relojes y cuentas atrás). */
+function useTicker(ms = 250) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => tick((n) => n + 1), ms);
+    return () => clearInterval(id);
+  }, [ms]);
+}
+
+const secsLeft = (at: number) => Math.max(0, Math.ceil((at - performance.now()) / 1000));
 
 const DAMAGE: Record<DamageMode, { label: string; desc: string }> = {
   off: { label: "Sin daños", desc: "Solo abolladuras: nadie se destruye." },
@@ -50,110 +86,233 @@ function Seg<T extends string | number>({ options, value, onPick, disabled }: { 
 
 const Label = ({ children }: { children: React.ReactNode }) => <p className="mt-3 mb-1.5 text-[11px] font-bold tracking-wider text-ink/50 uppercase">{children}</p>;
 
+const Panel = ({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) => (
+  <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-ink/45 p-3 backdrop-blur-sm">
+    <div className={`max-h-[94dvh] w-full ${wide ? "max-w-2xl" : "max-w-lg"} overflow-y-auto rounded-3xl bg-cream p-4 text-ink shadow-2xl sm:p-5`}>{children}</div>
+  </div>
+);
+
+// ── Pistas y vehículos ──────────────────────────────────────────
+
+function TrackCard({ id, selected, onPick, disabled, laps, footer }: { id: TrackId; selected: boolean; onPick?: () => void; disabled?: boolean; laps: number; footer?: React.ReactNode }) {
+  const t = TRACKS[id];
+  const best = bestTime(id, laps);
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onPick}
+      className={`flex flex-col items-center rounded-2xl p-2.5 text-center transition disabled:cursor-default ${selected ? "bg-white shadow ring-2 ring-coral" : "bg-white/70 ring-1 ring-ink/10 enabled:hover:bg-white"}`}
+    >
+      <span className="text-3xl" aria-hidden>
+        {t.emoji}
+      </span>
+      <span className="font-display text-sm leading-tight font-bold">{t.name}</span>
+      <span className="mt-0.5 text-[11px] leading-tight text-ink/60">{t.desc}</span>
+      <span className="mt-1 text-[11px] font-bold text-ink/50">
+        {(t.length / 1000).toFixed(2)} km · {t.jumps.length} salto{t.jumps.length === 1 ? "" : "s"}
+      </span>
+      <span className="text-[11px] font-bold text-[#1a9e72]">{best ? `⏱️ Récord ${fmtTime(best)}` : "Sin récord"}</span>
+      {footer}
+    </button>
+  );
+}
+
+function Bar({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="flex items-center gap-1.5 text-[10px] font-bold text-ink/60">
+      <span className="w-12 text-left">{label}</span>
+      <span className="flex flex-1 gap-0.5">
+        {[1, 2, 3, 4, 5].map((i) => (
+          <span key={i} className={`h-1.5 flex-1 rounded-full ${i <= value ? "bg-coral" : "bg-ink/10"}`} />
+        ))}
+      </span>
+    </div>
+  );
+}
+
+/** Elección de vehículo para la carrera: todos rinden parecido, cambia el estilo. */
+function CarPicker() {
+  const myCar = useRace((s) => s.myCar);
+  return (
+    <>
+      <Label>Tu vehículo (categoría única: misma punta, distinto estilo)</Label>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {VEHICLE_TYPES.map((v) => {
+          const st = RACE_STATS[v];
+          const sel = v === myCar;
+          return (
+            <button
+              key={v}
+              type="button"
+              onClick={() => pickCar(v)}
+              className={`rounded-2xl p-2 text-center transition ${sel ? "bg-white shadow ring-2 ring-coral" : "bg-white/70 ring-1 ring-ink/10 hover:bg-white"}`}
+              aria-pressed={sel}
+            >
+              <span className="text-2xl" aria-hidden>
+                {VEHICLES[v].emoji}
+              </span>
+              <p className="text-xs leading-tight font-bold">{VEHICLES[v].name}</p>
+              <p className="mb-1 text-[10px] leading-tight text-ink/50">{st.note}</p>
+              <Bar label="Velocidad" value={st.velocidad} />
+              <Bar label="Acelerac." value={st.aceleracion} />
+              <Bar label="Agarre" value={st.agarre} />
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+// ── Lobby ───────────────────────────────────────────────────────
+
 function Lobby() {
+  const solo = useRace((s) => s.solo);
   const config = useRace((s) => s.config);
   const ready = useRace((s) => s.ready);
+  const cars = useRace((s) => s.cars);
   const players = useMP((s) => s.players);
   const selfId = useMP((s) => s.selfId);
-  useMP((s) => s.hostId);
+  const hostId = useMP((s) => s.hostId);
   const host = isHost();
   const info = usePlayerInfo();
-  const track = TRACKS[config.track];
-  const ids = [selfId ?? "", ...players.map((p) => p.id)];
-  const hostId = useMP.getState().hostId;
+  const ids = solo ? [] : [selfId ?? "", ...players.map((p) => p.id)];
   const meReady = !!(selfId && ready[selfId]);
   const readyCount = players.filter((p) => ready[p.id]).length + 1;
-  const ti = TRACK_IDS.indexOf(config.track);
-  const step = (d: number) => setConfig({ track: TRACK_IDS[(ti + d + TRACK_IDS.length) % TRACK_IDS.length]! });
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-sm">
-      <div className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-3xl bg-cream p-5 text-ink shadow-2xl">
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="font-display text-2xl font-bold">🏁 Carrera en línea</h2>
-          <span className="rounded-full bg-white px-3 py-1 text-xs font-bold ring-1 ring-ink/10">Sala {useMP.getState().code}</span>
+    <Panel wide>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <h2 className="font-display text-2xl font-bold">{solo ? "⏱️ Contrarreloj" : "🏁 Carrera en línea"}</h2>
+        {!solo && <span className="rounded-full bg-white px-3 py-1 text-xs font-bold ring-1 ring-ink/10">Sala {useMP.getState().code}</span>}
+      </div>
+      <p className="mb-1 rounded-xl bg-white px-3 py-2 text-xs text-ink/70">
+        {solo ? "Corres solo contra el reloj en el mundo de carreras. Tu mejor tiempo se guarda en este dispositivo." : host ? "Elige la pista y da la salida cuando estén listos. Se corre en el mundo de carreras; al terminar se vota la siguiente." : "El anfitrión elige la pista y da la salida. Elige tu vehículo y marca «Estoy listo»."}
+      </p>
+
+      <Label>Pista</Label>
+      <div className="grid grid-cols-3 gap-2">
+        {TRACK_IDS.map((id) => (
+          <TrackCard key={id} id={id} laps={config.laps} selected={config.track === id} disabled={!host} onPick={() => setConfig({ track: id })} />
+        ))}
+      </div>
+
+      <div className="grid gap-x-4 sm:grid-cols-2">
+        <div>
+          <Label>Vueltas</Label>
+          <Seg options={[[1, "1"], [2, "2"], [3, "3"], [5, "5"]]} value={config.laps} onPick={(v) => setConfig({ laps: v })} disabled={!host} />
         </div>
-        {!host && <p className="mb-2 rounded-xl bg-white px-3 py-2 text-xs text-ink/70">El anfitrión elige la pista y da la salida. Marca «Estoy listo» para correr.</p>}
-
-        <Label>Pista</Label>
-        <div className="flex items-center gap-2 rounded-2xl bg-white p-3 ring-1 ring-ink/10">
-          {host && (
-            <button type="button" onClick={() => step(-1)} className="size-9 shrink-0 rounded-full bg-ink/5 text-lg font-bold" aria-label="Pista anterior">
-              ◀
-            </button>
-          )}
-          <div className="flex-1 text-center">
-            <p className="text-3xl" aria-hidden>
-              {track.emoji}
-            </p>
-            <p className="font-display text-lg font-bold">{track.name}</p>
-            <p className="text-xs text-ink/60">
-              {track.desc} · {track.loop ? "circuito" : "punto a punto"} · {track.checkpoints.length} checkpoints
-            </p>
-          </div>
-          {host && (
-            <button type="button" onClick={() => step(1)} className="size-9 shrink-0 rounded-full bg-ink/5 text-lg font-bold" aria-label="Pista siguiente">
-              ▶
-            </button>
-          )}
+        <div>
+          <Label>Daños</Label>
+          <Seg options={(Object.keys(DAMAGE) as DamageMode[]).map((k) => [k, DAMAGE[k].label])} value={config.damage} onPick={(v) => setConfig({ damage: v })} disabled={!host} />
         </div>
+      </div>
+      <p className="mt-1 text-xs text-ink/60">{DAMAGE[config.damage].desc}</p>
+      {!solo && (
+        <>
+          <Label>Choques entre jugadores</Label>
+          <Seg
+            options={[
+              ["normal", "Normales"],
+              ["ghost", "Fantasma"],
+            ]}
+            value={config.ghost ? "ghost" : "normal"}
+            onPick={(v) => setConfig({ ghost: v === "ghost" })}
+            disabled={!host}
+          />
+          <p className="mt-1 text-xs text-ink/60">{config.ghost ? "Nadie choca con nadie: carrera limpia." : "Puedes empujar a los demás (los primeros 5 s siempre son fantasma)."}</p>
+        </>
+      )}
+      <p className="mt-2 rounded-xl bg-white px-3 py-2 text-xs text-ink/70 ring-1 ring-ink/10">🎲 Clima aleatorio: se sortea al dar la salida. Al volver al mundo abierto regresa el clima de antes.</p>
 
-        {track.loop && (
-          <>
-            <Label>Vueltas</Label>
-            <Seg options={[[1, "1"], [2, "2"], [3, "3"], [5, "5"]]} value={config.laps} onPick={(v) => setConfig({ laps: v })} disabled={!host} />
-          </>
-        )}
-        <Label>Daños</Label>
-        <Seg options={(Object.keys(DAMAGE) as DamageMode[]).map((k) => [k, DAMAGE[k].label])} value={config.damage} onPick={(v) => setConfig({ damage: v })} disabled={!host} />
-        <p className="mt-1 text-xs text-ink/60">{DAMAGE[config.damage].desc}</p>
-        <Label>Choques entre jugadores</Label>
-        <Seg
-          options={[
-            ["normal", "Normales"],
-            ["ghost", "Fantasma"],
-          ]}
-          value={config.ghost ? "ghost" : "normal"}
-          onPick={(v) => setConfig({ ghost: v === "ghost" })}
-          disabled={!host}
-        />
-        <p className="mt-1 text-xs text-ink/60">{config.ghost ? "Nadie choca con nadie: carrera limpia." : "Puedes empujar a los demás (los primeros 5 s siempre son fantasma)."}</p>
-        <Label>Clima</Label>
-        <p className="rounded-xl bg-white px-3 py-2 text-xs text-ink/70 ring-1 ring-ink/10">🎲 Aleatorio: se sortea al dar la salida (día, atardecer o noche, con o sin lluvia). Al terminar vuelve el clima del mundo.</p>
+      <CarPicker />
 
-        <Label>Pilotos</Label>
-        <ul className="space-y-1">
-          {ids.map((id) => {
-            const p = info(id);
-            const isH = id === hostId;
-            const ok = isH || ready[id];
-            return (
-              <li key={id} className="flex items-center gap-2 rounded-xl bg-white px-3 py-1.5 text-sm font-bold ring-1 ring-ink/10">
-                <span className="size-3 rounded-full" style={{ background: p.color }} />
-                <span className="flex-1">
-                  {p.name} {p.me && <span className="text-ink/40">(tú)</span>} {isH && <span className="text-ink/40">· anfitrión</span>}
-                </span>
-                <span className={ok ? "text-[#1a9e72]" : "text-ink/40"}>{ok ? "✓ listo" : "… esperando"}</span>
-              </li>
-            );
-          })}
-        </ul>
-        {players.length === 0 && <p className="mt-2 text-xs text-ink/60">Comparte el código de la sala para que entren tus amigos (o corre tú solo para probar la pista).</p>}
+      {!solo && (
+        <>
+          <Label>Pilotos</Label>
+          <ul className="space-y-1">
+            {ids.map((id) => {
+              const p = info(id);
+              const isH = id === hostId;
+              const ok = isH || ready[id];
+              const car = cars[id];
+              return (
+                <li key={id} className="flex items-center gap-2 rounded-xl bg-white px-3 py-1.5 text-sm font-bold ring-1 ring-ink/10">
+                  <span className="size-3 rounded-full" style={{ background: p.color }} />
+                  <span className="flex-1">
+                    {p.name} {p.me && <span className="text-ink/40">(tú)</span>} {isH && <span className="text-ink/40">· anfitrión</span>}
+                  </span>
+                  {car && <span title={VEHICLES[car].name}>{VEHICLES[car].emoji}</span>}
+                  <span className={ok ? "text-[#1a9e72]" : "text-ink/40"}>{ok ? "✓ listo" : "… esperando"}</span>
+                </li>
+              );
+            })}
+          </ul>
+          {players.length === 0 && <p className="mt-2 text-xs text-ink/60">Comparte el código de la sala para que entren tus amigos (o corre tú solo para probar la pista).</p>}
+        </>
+      )}
 
-        <div className="mt-4 flex gap-2">
-          <button type="button" onClick={() => leaveRace()} className="rounded-xl bg-ink/10 px-4 py-2.5 text-sm font-bold">
-            {host ? "Cancelar" : "Salir"}
+      <div className="mt-4 flex gap-2">
+        <button type="button" onClick={() => leaveRace()} className="rounded-xl bg-ink/10 px-4 py-2.5 text-sm font-bold">
+          {host ? "Cancelar" : "Salir"}
+        </button>
+        {host ? (
+          <button type="button" onClick={startRace} className="flex-1 rounded-xl bg-coral px-3 py-2.5 font-bold text-white shadow">
+            🚦 ¡Empezar!{solo ? "" : ` (${readyCount} piloto${readyCount > 1 ? "s" : ""})`}
           </button>
-          {host ? (
-            <button type="button" onClick={startRace} className="flex-1 rounded-xl bg-coral px-3 py-2.5 font-bold text-white shadow">
-              🚦 ¡Empezar! ({readyCount} piloto{readyCount > 1 ? "s" : ""})
-            </button>
-          ) : (
-            <button type="button" onClick={() => setReady(!meReady)} className={`flex-1 rounded-xl px-3 py-2.5 font-bold shadow ${meReady ? "bg-[#22c38e] text-white" : "bg-coral text-white"}`}>
-              {meReady ? "✓ Listo (esperando salida)" : "🙋 Estoy listo"}
-            </button>
-          )}
-        </div>
+        ) : (
+          <button type="button" onClick={() => setReady(!meReady)} className={`flex-1 rounded-xl px-3 py-2.5 font-bold shadow ${meReady ? "bg-[#22c38e] text-white" : "bg-coral text-white"}`}>
+            {meReady ? "✓ Listo (esperando salida)" : "🙋 Estoy listo"}
+          </button>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
+// ── En carrera ──────────────────────────────────────────────────
+
+/** Al terminar: cámara de dron, con opción de seguir a quien aún corre. */
+function DronePanel() {
+  const grid = useRace((s) => s.grid);
+  const progress = useRace((s) => s.progress);
+  const solo = useRace((s) => s.solo);
+  const info = usePlayerInfo();
+  const [target, setTarget] = useState<string | null>(cameraControl.drone.target);
+  const mine = me();
+  const racing = grid.filter((id) => id !== mine && progress[id] && progress[id]!.finished === null);
+  const choices: (string | null)[] = [null, ...racing];
+  const cycle = (d: number) => {
+    const i = Math.max(0, choices.indexOf(target));
+    const next = choices[(i + d + choices.length) % choices.length] ?? null;
+    cameraControl.drone.target = next;
+    setTarget(next);
+  };
+  useEffect(() => {
+    // Si el que seguía terminó o se fue, vuelve a mi coche.
+    if (target && !racing.includes(target)) {
+      cameraControl.drone.target = null;
+      setTarget(null);
+    }
+  }, [target, racing]);
+  const who = target ? info(target).name : "tu coche";
+  return (
+    <div className="pointer-events-auto flex flex-col items-center gap-1">
+      <p className="rounded-full bg-[#22c38e] px-3 py-1 text-xs font-bold text-white">🏁 ¡Terminaste!{!solo && racing.length > 0 ? " Esperando a los demás…" : ""}</p>
+      <div className="flex items-center gap-1.5 rounded-full bg-ink/80 px-2 py-1 text-xs font-bold text-cream">
+        <span aria-hidden>🚁</span>
+        {choices.length > 1 && (
+          <button type="button" onClick={() => cycle(-1)} className="rounded-full bg-white/15 px-2 py-0.5" aria-label="Piloto anterior">
+            ◀
+          </button>
+        )}
+        <span>Dron: {who}</span>
+        {choices.length > 1 && (
+          <button type="button" onClick={() => cycle(1)} className="rounded-full bg-white/15 px-2 py-0.5" aria-label="Piloto siguiente">
+            ▶
+          </button>
+        )}
       </div>
     </div>
   );
@@ -167,59 +326,66 @@ function RaceHUD({ compact }: { compact: boolean }) {
   const next = useRace((s) => s.next);
   const goAt = useRace((s) => s.goAt);
   const raceEnv = useRace((s) => s.env);
+  const solo = useRace((s) => s.solo);
+  const firstFinishAt = useRace((s) => s.firstFinishAt);
   useRace((s) => s.progress);
-  const selfId = useMP((s) => s.selfId);
   const info = usePlayerInfo();
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => tick((n) => n + 1), 100);
-    return () => clearInterval(id);
-  }, []);
+  useTicker(100);
   const track = TRACKS[config.track];
   const total = lapsFor(config);
   const order = standings();
-  const pos = order.indexOf(selfId ?? "") + 1;
+  const mine = me();
+  const pos = order.indexOf(mine) + 1;
   const finished = next >= track.checkpoints.length;
+  const best = bestTime(config.track, config.laps);
 
   if (stage === "countdown") {
     const left = Math.ceil((goAt - performance.now()) / 1000);
     return (
-      <div className="pointer-events-none absolute inset-x-0 top-[28%] z-30 flex flex-col items-center gap-2">
+      <div className="pointer-events-none absolute inset-x-0 top-[24%] z-30 flex flex-col items-center gap-2">
         <p className="rounded-2xl bg-ink/80 px-4 py-1.5 text-sm font-bold text-cream">
-          {track.emoji} {track.name} {track.loop ? `· ${total} vuelta${total > 1 ? "s" : ""}` : ""}
+          {track.emoji} {track.name} · {total} vuelta{total > 1 ? "s" : ""}
         </p>
         {raceEnv && <p className="rounded-xl bg-ink/70 px-3 py-1 text-xs font-bold text-cream">Clima: {envLabel(raceEnv)}</p>}
+        {best && <p className="rounded-xl bg-ink/70 px-3 py-1 text-xs font-bold text-cream">⏱️ Tu récord: {fmtTime(best)}</p>}
         <p key={left} className="font-display text-8xl font-bold text-white drop-shadow-[0_4px_0_rgba(0,0,0,0.35)]">
           {left > RACE_COUNTDOWN - 1 ? "🚦" : left > 0 ? left : "¡YA!"}
         </p>
       </div>
     );
   }
+  const graceLeft = firstFinishAt !== null && !finished && !solo ? Math.max(0, Math.ceil(40 - (performance.now() - firstFinishAt) / 1000)) : null;
   return (
-    <div className={`pointer-events-none absolute z-30 flex flex-col items-center gap-1.5 ${compact ? "top-12 left-1/2 -translate-x-1/2" : "top-20 left-1/2 -translate-x-1/2"}`}>
+    <div className={`pointer-events-none absolute left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5 ${compact ? "top-12" : "top-20"}`}>
       <div className="flex items-center gap-3 rounded-2xl bg-ink/80 px-4 py-2 text-cream shadow-lg backdrop-blur">
-        <div className="text-center">
-          <p className="text-[10px] font-bold tracking-wider text-cream/60 uppercase">Pos</p>
-          <p className="font-display text-2xl leading-none font-bold">
-            {pos}
-            <span className="text-sm text-cream/60">/{order.length}</span>
-          </p>
-        </div>
-        {track.loop && (
+        {!solo && (
           <div className="text-center">
-            <p className="text-[10px] font-bold tracking-wider text-cream/60 uppercase">Vuelta</p>
+            <p className="text-[10px] font-bold tracking-wider text-cream/60 uppercase">Pos</p>
             <p className="font-display text-2xl leading-none font-bold">
-              {Math.min(lap, total)}
-              <span className="text-sm text-cream/60">/{total}</span>
+              {pos}
+              <span className="text-sm text-cream/60">/{order.length}</span>
             </p>
           </div>
         )}
         <div className="text-center">
-          <p className="text-[10px] font-bold tracking-wider text-cream/60 uppercase">{finished ? "Tu tiempo" : "Tiempo"}</p>
-          <p className="font-display text-2xl leading-none font-bold tabular-nums">{fmtTime(finished ? (useRace.getState().progress[selfId ?? ""]?.finished ?? raceClock.time) : raceClock.time)}</p>
+          <p className="text-[10px] font-bold tracking-wider text-cream/60 uppercase">Vuelta</p>
+          <p className="font-display text-2xl leading-none font-bold">
+            {Math.min(lap, total)}
+            <span className="text-sm text-cream/60">/{total}</span>
+          </p>
         </div>
+        <div className="text-center">
+          <p className="text-[10px] font-bold tracking-wider text-cream/60 uppercase">{finished ? "Tu tiempo" : "Tiempo"}</p>
+          <p className="font-display text-2xl leading-none font-bold tabular-nums">{fmtTime(finished ? (useRace.getState().progress[mine]?.finished ?? raceClock.time) : raceClock.time)}</p>
+        </div>
+        {solo && best && (
+          <div className="text-center">
+            <p className="text-[10px] font-bold tracking-wider text-cream/60 uppercase">Récord</p>
+            <p className="font-display text-2xl leading-none font-bold text-cream/70 tabular-nums">{fmtTime(best)}</p>
+          </div>
+        )}
       </div>
-      {!compact && (
+      {!compact && !solo && (
         <ol className="flex flex-col gap-0.5">
           {order.slice(0, 6).map((id, i) => {
             const p = info(id);
@@ -235,55 +401,132 @@ function RaceHUD({ compact }: { compact: boolean }) {
           })}
         </ol>
       )}
-      {finished && <p className="rounded-full bg-[#22c38e] px-3 py-1 text-xs font-bold text-white">🏁 ¡Terminaste! Esperando a los demás…</p>}
+      {graceLeft !== null && <p className="rounded-full bg-coral px-3 py-1 text-xs font-bold text-white">⏳ ¡Ya llegó alguien! Quedan {graceLeft} s</p>}
+      {finished && <DronePanel />}
     </div>
   );
 }
 
+// ── Podio ───────────────────────────────────────────────────────
+
 function Results() {
   const results = useRace((s) => s.results);
   const config = useRace((s) => s.config);
-  const info = usePlayerInfo();
+  const solo = useRace((s) => s.solo);
+  const newBest = useRace((s) => s.newBest);
+  const ends = useRace((s) => s.phaseEndsAt);
+  const cars = useRace((s) => s.cars);
   useMP((s) => s.hostId);
+  useTicker();
+  const info = usePlayerInfo();
   const host = isHost();
   const medals = ["🥇", "🥈", "🥉"];
+  const t = TRACKS[config.track];
+  const best = bestTime(config.track, config.laps);
   return (
-    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-3xl bg-cream p-5 text-center text-ink shadow-2xl">
-        <p className="text-5xl" aria-hidden>
-          🏆
-        </p>
-        <h2 className="font-display text-2xl font-bold">Resultados</h2>
-        <p className="mb-3 text-xs text-ink/60">
-          {TRACKS[config.track].emoji} {TRACKS[config.track].name}
-        </p>
-        <ol className="space-y-1.5 text-left">
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center p-3 sm:items-end">
+      {/* Abajo, para que se siga viendo el dron sobre el coche. */}
+      <div className="pointer-events-auto w-full max-w-md rounded-3xl bg-cream/95 p-4 text-center text-ink shadow-2xl backdrop-blur">
+        <div className="flex items-center justify-center gap-2">
+          <span className="text-3xl" aria-hidden>
+            🏆
+          </span>
+          <div>
+            <h2 className="font-display text-xl leading-tight font-bold">{solo ? "Contrarreloj" : "Resultados"}</h2>
+            <p className="text-xs text-ink/60">
+              {t.emoji} {t.name} · {config.laps} vuelta{config.laps > 1 ? "s" : ""}
+            </p>
+          </div>
+        </div>
+        {newBest && <p className="mx-auto mt-2 w-fit animate-bounce rounded-full bg-[#ffd84d] px-3 py-1 text-sm font-bold">🎉 ¡Nuevo récord!</p>}
+        <ol className="mt-2 space-y-1 text-left">
           {results.map((r, i) => {
             const p = info(r.id);
+            const car = cars[r.id];
             return (
-              <li key={r.id} className={`flex items-center gap-2 rounded-xl px-3 py-2 font-bold ring-1 ring-ink/10 ${p.me ? "bg-white shadow" : "bg-white/60"}`}>
-                <span className="w-7 text-xl">{medals[i] ?? `${i + 1}.`}</span>
+              <li key={r.id} className={`flex items-center gap-2 rounded-xl px-3 py-1.5 text-sm font-bold ring-1 ring-ink/10 ${p.me ? "bg-white shadow" : "bg-white/60"}`}>
+                <span className="w-7 text-lg">{solo ? "⏱️" : (medals[i] ?? `${i + 1}.`)}</span>
                 <span className="size-3 rounded-full" style={{ background: p.color }} />
                 <span className="flex-1">
-                  {p.name} {p.me && <span className="text-ink/40">(tú)</span>}
+                  {p.name} {p.me && <span className="text-ink/40">(tú)</span>} {car && <span aria-hidden>{VEHICLES[car].emoji}</span>}
                 </span>
                 <span className="tabular-nums">{r.time != null ? fmtTime(r.time) : "No terminó"}</span>
               </li>
             );
           })}
         </ol>
-        <div className="mt-4 flex gap-2">
-          <button type="button" onClick={() => leaveRace()} className="flex-1 rounded-xl bg-ink/10 px-3 py-2.5 text-sm font-bold">
-            Volver al mundo
+        {solo && best && !newBest && <p className="mt-1 text-xs text-ink/60">Tu récord: {fmtTime(best)}</p>}
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          <button type="button" onClick={() => leaveRace()} className="rounded-xl bg-ink/10 px-2 py-2.5 text-xs font-bold sm:text-sm">
+            🏝️ Volver al mundo
           </button>
-          {host && (
-            <button type="button" onClick={() => openLobby()} className="flex-1 rounded-xl bg-coral px-3 py-2.5 font-bold text-white shadow">
-              🔁 Revancha
+          {host ? (
+            <button type="button" onClick={restartRace} className="rounded-xl bg-white px-2 py-2.5 text-xs font-bold ring-1 ring-ink/10 sm:text-sm">
+              🔁 Repetir
             </button>
+          ) : (
+            <span className="flex items-center justify-center rounded-xl bg-white/50 px-2 text-[11px] text-ink/50">El anfitrión puede repetir</span>
           )}
+          <button type="button" onClick={goVote} className="rounded-xl bg-coral px-2 py-2.5 text-xs font-bold text-white shadow sm:text-sm">
+            🗺️ Otra pista
+          </button>
         </div>
+        {!solo && <p className="mt-2 text-xs text-ink/50">Votación de la siguiente pista en {secsLeft(ends)} s</p>}
       </div>
     </div>
+  );
+}
+
+// ── Votación ────────────────────────────────────────────────────
+
+function VoteScreen() {
+  const solo = useRace((s) => s.solo);
+  const votes = useRace((s) => s.votes);
+  const config = useRace((s) => s.config);
+  const ends = useRace((s) => s.phaseEndsAt);
+  const info = usePlayerInfo();
+  useTicker();
+  const mine = votes[me()];
+  const voters = (v: Vote) => Object.entries(votes).filter(([, x]) => x === v);
+  const dots = (v: Vote) => (
+    <span className="mt-1 flex min-h-3 flex-wrap justify-center gap-0.5">
+      {voters(v).map(([id]) => (
+        <span key={id} className="size-3 rounded-full ring-2 ring-white" style={{ background: info(id).color }} title={info(id).name} />
+      ))}
+    </span>
+  );
+  return (
+    <Panel wide>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <h2 className="font-display text-2xl font-bold">🗺️ {solo ? "Elige la siguiente pista" : "Vota la siguiente pista"}</h2>
+        {!solo && <span className="rounded-full bg-ink px-3 py-1 text-sm font-bold text-cream tabular-nums">⏳ {secsLeft(ends)} s</span>}
+      </div>
+      {!solo && <p className="text-xs text-ink/60">Gana la más votada (empate: al azar). Mientras, puedes cambiar de vehículo.</p>}
+      <CarPicker />
+      <Label>Pista</Label>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {TRACK_IDS.map((id) => (
+          <TrackCard key={id} id={id} laps={config.laps} selected={mine === id} onPick={() => vote(id)} footer={!solo && dots(id)} />
+        ))}
+        <button
+          type="button"
+          onClick={() => vote("random")}
+          className={`flex flex-col items-center justify-center rounded-2xl p-2.5 text-center transition ${mine === "random" ? "bg-white shadow ring-2 ring-coral" : "bg-white/70 ring-1 ring-ink/10 hover:bg-white"}`}
+        >
+          <span className="text-3xl" aria-hidden>
+            🎲
+          </span>
+          <span className="font-display text-sm font-bold">Aleatoria</span>
+          <span className="text-[11px] text-ink/60">Que decida la suerte</span>
+          {!solo && dots("random")}
+        </button>
+      </div>
+      <div className="mt-4 flex gap-2">
+        <button type="button" onClick={() => leaveRace()} className="flex-1 rounded-xl bg-ink/10 px-4 py-2.5 text-sm font-bold">
+          🏝️ Volver al mundo
+        </button>
+      </div>
+    </Panel>
   );
 }
 
@@ -292,5 +535,6 @@ export default function RaceUI({ compact = false }: { compact?: boolean }) {
   if (stage === "lobby") return <Lobby />;
   if (stage === "countdown" || stage === "running") return <RaceHUD compact={compact} />;
   if (stage === "results") return <Results />;
+  if (stage === "vote") return <VoteScreen />;
   return null;
 }

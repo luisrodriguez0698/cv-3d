@@ -8,7 +8,7 @@ import { AdditiveBlending, CylinderGeometry, MeshBasicMaterial, MeshStandardMate
 import { carState } from "@/lib/carState";
 import { gameAudio } from "@/lib/audio";
 import { heightAt } from "@/lib/terrain";
-import { CP_RADIUS, TRACKS, checkRaceEnd, lapsFor, passCheckpoint, raceClock, useRace } from "@/lib/race";
+import { CP_RADIUS, TRACKS, lapsFor, passCheckpoint, raceClock, raceTick, useRace } from "@/lib/race";
 import { useGame } from "@/store/useGame";
 import { FONT } from "./Props";
 
@@ -42,6 +42,11 @@ function RaceDriver() {
       return;
     }
     lastBeep.current = 99;
+    endTick.current += dt;
+    if (endTick.current > 0.5) {
+      endTick.current = 0;
+      raceTick();
+    }
     if (s.stage !== "running") return;
     const track = TRACKS[s.config.track];
     if (s.next < track.checkpoints.length) {
@@ -58,11 +63,6 @@ function RaceDriver() {
           game.showNotice(`🔁 Vuelta ${useRace.getState().lap} de ${lapsFor(s.config)}`, 2000);
         } else gameAudio.chime(1);
       }
-    }
-    endTick.current += dt;
-    if (endTick.current > 0.5) {
-      endTick.current = 0;
-      checkRaceEnd();
     }
   });
   return null;

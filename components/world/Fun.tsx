@@ -323,7 +323,7 @@ const SKID_POOL = 700;
 const skidGeo = new PlaneGeometry(0.32, 1).rotateX(-Math.PI / 2);
 const skidMat = new MeshBasicMaterial({ color: "#151217", transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
 
-function SkidMarks() {
+export function SkidMarks() {
   const ref = useRef<InstancedMesh>(null);
   const dummy = useMemo(() => new Object3D(), []);
   const last = useRef<(Vector3 | null)[]>([null, null]);
@@ -385,7 +385,7 @@ function SkidMarks() {
 
 // ── Polvo y salpicaduras ────────────────────────────────────────
 
-function WheelFx() {
+export function WheelFx() {
   const acc = useRef(0);
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
@@ -417,7 +417,7 @@ const RAIN_DROPS: Record<Quality, number> = { high: 4500, medium: 2600, low: 120
 const RAIN_R = 34;
 const RAIN_H = 30;
 
-function Rain() {
+export function Rain() {
   const quality = useGame((s) => s.quality);
   const camera = useThree((s) => s.camera);
   const lines = useRef<LineSegments>(null);

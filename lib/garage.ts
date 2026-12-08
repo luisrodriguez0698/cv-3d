@@ -76,6 +76,24 @@ export const VEHICLES: Record<VehicleType, VehicleInfo> = {
   },
 };
 
+/**
+ * Carreras: categoría única y equilibrada. Todos tienen casi la misma punta y potencia por peso;
+ * solo cambia un poco el carácter (ninguno saca ventaja clara).
+ */
+export const RACE_TUNING: Record<VehicleType, TuningOverrides> = {
+  clasica: { engineForce: 1950, maxSpeed: 31, frictionSlip: 3.8 },
+  pickup: { chassisMass: 165, engineForce: 2080, maxSpeed: 31.5, frictionSlip: 3.6, suspensionStiffness: 37, maxTravel: 0.5 },
+  overland: { chassisMass: 165, engineForce: 2020, maxSpeed: 30.5, frictionSlip: 4.2, suspensionStiffness: 42 },
+  buggy: { chassisMass: 135, engineForce: 1800, maxSpeed: 31.5, maxSteer: 0.58, frictionSlip: 3.6, maxTravel: 0.52, airSpinRate: 6 },
+};
+export const RACE_STATS: Record<VehicleType, VehicleInfo["stats"] & { note: string }> = {
+  clasica: { velocidad: 4, aceleracion: 3, agarre: 4, todoterreno: 4, note: "Equilibrada" },
+  pickup: { velocidad: 4, aceleracion: 4, agarre: 3, todoterreno: 3, note: "Rápida en recta, derrapa más" },
+  overland: { velocidad: 3, aceleracion: 3, agarre: 5, todoterreno: 5, note: "Se pega en las curvas" },
+  buggy: { velocidad: 4, aceleracion: 4, agarre: 3, todoterreno: 4, note: "Ágil, gira cerrado" },
+};
+export const VEHICLE_TYPES = Object.keys(VEHICLES) as VehicleType[];
+
 export const RIMS: Record<RimStyle, string> = { acero: "Acero", radios: "Radios", beadlock: "Beadlock", cromo: "Cromo" };
 export const STICKERS: Record<Sticker, string> = { ninguno: "Ninguno", franjas: "Franjas", llamas: "Llamas", rally: "Rally", camuflaje: "Camuflaje" };
 export const ACCENTS = ["#f4eee2", "#2c2a2e", "#ffb020", "#e8573f", "#22c38e", "#4f8cff", "#c0c4cc"];

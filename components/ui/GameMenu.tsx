@@ -95,6 +95,9 @@ function Modes() {
   const race = () => {
     hide();
     if (useRally.getState().stage !== "idle") useRally.getState().cancel();
+    const st = useRace.getState();
+    if (st.stage !== "off" && !st.solo) return; // ya hay una sesión de carreras de la sala
+    if (st.solo) leaveRace();
     if (online) openLobby();
     else {
       lobbyAfterConnect = true;
@@ -105,18 +108,19 @@ function Modes() {
   return (
     <>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <ModeCard emoji="🗺️" title="Mundo abierto" desc="Explora la isla, la sierra y el desierto a tu ritmo" tag={online ? `👥 Sala ${code}` : "👤 Libre"} accent="#22c38e" onClick={openWorld} />
-        <ModeCard emoji="🏁" title="Carrera en línea" desc="Contra tus amigos: vueltas, checkpoints y podio" tag={online ? `👥 ${count} en la sala` : "👥 2–8 jugadores"} accent="#ff6b5b" onClick={race} />
+        <ModeCard emoji="🗺️" title="Mundo abierto" desc="Explora la isla, la sierra y el desierto a tu ritmo (y personaliza tu vehículo)" tag={online ? `👥 Sala ${code}` : "👤 Libre"} accent="#22c38e" onClick={openWorld} />
+        <ModeCard emoji="🏁" title="Carrera en línea" desc="En el mundo de carreras: 3 circuitos, vehículos equilibrados, podio y votación" tag={online ? `👥 ${count} en la sala` : "👥 2–8 jugadores"} accent="#ff6b5b" onClick={race} />
         <ModeCard
           emoji="⏱️"
           title="Contrarreloj"
-          desc="Rally por la isla contra tu mejor tiempo y tu fantasma"
+          desc="Solo contra el reloj en los circuitos del mundo de carreras"
           tag="👤 1 jugador"
           accent="#ffb020"
           onClick={() => {
             if (useRace.getState().stage !== "off") leaveRace();
+            if (useRally.getState().stage !== "idle") useRally.getState().cancel();
             hide();
-            useRally.getState().start();
+            openLobby(true);
           }}
         />
         <ModeCard
@@ -311,12 +315,14 @@ export default function GameMenu() {
   // Garaje: la cámara gira para ver la camioneta de tres cuartos mientras se personaliza.
   useEffect(() => {
     if (!garage) return;
+    // Vista inicial de tres cuartos; después se puede girar arrastrando (y acercar con la rueda).
+    cameraControl.yawOffset = 2.35;
+    cameraControl.pitchOffset = 0.12;
+    cameraControl.zoom = 1.15;
+    cameraControl.lastInput = performance.now();
     const id = setInterval(() => {
-      cameraControl.yawOffset = 2.35;
-      cameraControl.pitchOffset = 0.12;
-      cameraControl.zoom = 1.15;
       cameraControl.lastInput = performance.now();
-    }, 100);
+    }, 250);
     const prevMode = cameraControl.mode;
     cameraControl.mode = "chase";
     return () => {

@@ -17,7 +17,9 @@ import { Ramps, ZoneColliders, ZoneVisuals } from "./Props";
 import { TerrainColliders, TerrainVisuals } from "./Terrain";
 import { ZonesPhysics, ZonesVisuals } from "./zones";
 import CarAudio from "./car/CarAudio";
-import Fun from "./Fun";
+import Fun, { Rain, SkidMarks, WheelFx } from "./Fun";
+import { ArenaPhysics, ArenaVisuals } from "./arena/Arena";
+import { useWorldMode } from "@/lib/worldMode";
 import Grass from "./Grass";
 import Creek from "./Creek";
 import MudPits from "./MudPits";
@@ -47,46 +49,74 @@ function ReadySignal() {
   return null;
 }
 
-function World() {
-  const trees = useTrees();
+/** Isla: física de todo lo que hay en ella. */
+function IslandPhysics({ trees }: { trees: ReturnType<typeof useTrees> }) {
   return (
     <>
-      <Lighting />
-      {/* Física: solo cuerpos y colisiones. Nada que use Suspense (como <Text>) va aquí dentro. */}
-      <Suspense fallback={null}>
-        <Physics gravity={[0, -20, 0]} timeStep={1 / 60} updatePriority={-50}>
-          <TerrainColliders />
-          <BreakableColliders trees={trees} />
-          <Destructibles />
-          <Debris />
-          <ZonesPhysics />
-          <ZoneColliders />
-          <Ramps />
-          <LookoutPhysics />
-          <Sierra />
-          <TrafficLights />
-          <Car />
-          <RemoteCars />
-          <ReadySignal />
-        </Physics>
-      </Suspense>
-      {/* Visuales sin física */}
+      <TerrainColliders />
+      <BreakableColliders trees={trees} />
+      <Destructibles />
+      <Debris />
+      <ZonesPhysics />
+      <ZoneColliders />
+      <Ramps />
+      <LookoutPhysics />
+      <Sierra />
+      <TrafficLights />
+    </>
+  );
+}
+
+function IslandVisuals({ trees }: { trees: ReturnType<typeof useTrees> }) {
+  return (
+    <>
       <TerrainVisuals />
       <NatureVisuals trees={trees} />
       <Grass />
       <Creek />
       <Desert />
-      <OnlineRace />
       <MudPits />
       <Wildlife />
       <Atmosphere />
       <LookoutSigns />
       <ZoneVisuals />
       <ZonesVisuals />
+      <Fun />
+    </>
+  );
+}
+
+function World() {
+  const trees = useTrees();
+  // Carreras: otro mapa (lib/arena). El coche y la cámara son los mismos; cambia el mundo a su alrededor.
+  const arena = useWorldMode((s) => s.arena);
+  return (
+    <>
+      <Lighting />
+      {/* Física: solo cuerpos y colisiones. Nada que use Suspense (como <Text>) va aquí dentro. */}
+      <Suspense fallback={null}>
+        <Physics gravity={[0, -20, 0]} timeStep={1 / 60} updatePriority={-50}>
+          <Car />
+          <RemoteCars />
+          {arena ? <ArenaPhysics /> : <IslandPhysics trees={trees} />}
+          <ReadySignal />
+        </Physics>
+      </Suspense>
+      {/* Visuales sin física */}
+      {arena ? (
+        <Suspense fallback={null}>
+          <ArenaVisuals />
+          <SkidMarks />
+          <WheelFx />
+          <Rain />
+        </Suspense>
+      ) : (
+        <IslandVisuals trees={trees} />
+      )}
+      <OnlineRace />
       <Particles />
       <ChaseCamera />
       <CarAudio />
-      <Fun />
     </>
   );
 }

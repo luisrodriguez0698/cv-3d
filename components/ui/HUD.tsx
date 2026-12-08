@@ -6,6 +6,7 @@ import { useGame } from "@/store/useGame";
 import { ZONES, zoneById } from "@/lib/world";
 import { interactableById } from "@/lib/zones";
 import Minimap from "./Minimap";
+import { useWorldMode } from "@/lib/worldMode";
 import { ChatOverlay, MultiplayerButton, MultiplayerPanel, PlayerList } from "./Multiplayer";
 import GameMenu, { PlayButton } from "./GameMenu";
 import RaceUI from "./RaceUI";
@@ -236,6 +237,7 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
   const isTouch = useIsTouch();
   const intro = useGame((s) => s.intro);
   const photoMode = useGame((s) => s.photoMode);
+  const arena = useWorldMode((s) => s.arena);
   if (phase !== "playing") return null;
   // Durante la intro de cámara solo se ve el título.
   if (intro === "playing") return <Intro />;
@@ -244,12 +246,12 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
   // Mensajes comunes a escritorio y móvil.
   const overlays = (
     <>
-      <InteractPrompt isTouch={isTouch} />
+      {!arena && <InteractPrompt isTouch={isTouch} />}
       <SkillToasts />
       <AchievementToasts compact={isTouch} />
       <StuntPopup />
-      <TourCard compact={isTouch} />
-      <RallyHUD compact={isTouch} />
+      {!arena && <TourCard compact={isTouch} />}
+      {!arena && <RallyHUD compact={isTouch} />}
       <Intro />
       <EngineOffBanner />
       <NoticeToast />
@@ -279,7 +281,7 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
   if (isTouch) {
     return (
       <div className="pointer-events-none absolute inset-0 z-20">
-        <MobileHUD zonePill={<ZonePill />} />
+        <MobileHUD zonePill={arena ? null : <ZonePill />} arena={arena} />
         {overlays}
       </div>
     );
@@ -293,18 +295,18 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
             <Link href="/" className="rounded-full bg-ink/80 px-3 py-1.5 text-sm font-bold text-cream shadow-lg backdrop-blur hover:bg-ink">
               ← Salir
             </Link>
-            <ZonePill />
+            {!arena && <ZonePill />}
             <SoundToggle />
             <PhotoButton className="size-9 text-base" />
             <VehicleToggles />
             <PlayButton />
-            <TourButton />
+            {!arena && <TourButton />}
             <MultiplayerButton />
           </div>
           <div className="hidden sm:block">
             <Minimap />
           </div>
-          <MissionTracker />
+          {!arena && <MissionTracker />}
         </div>
         <div className="pointer-events-auto flex max-w-[60vw] flex-col items-end gap-2">
           <Link href="/cv" className="rounded-full bg-coral px-3 py-1.5 text-sm font-bold whitespace-nowrap text-white shadow-lg">
@@ -315,7 +317,7 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
               📄 Descargar CV
             </a>
           )}
-          <TeleportMenu />
+          {!arena && <TeleportMenu />}
         </div>
       </div>
 

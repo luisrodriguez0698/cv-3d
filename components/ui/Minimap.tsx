@@ -7,6 +7,8 @@ import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, RIVER,
 import { useGame } from "@/store/useGame";
 import { MISSION, useProgress } from "@/store/useProgress";
 import { remote, useMP } from "@/lib/multiplayer";
+import { useWorldMode } from "@/lib/worldMode";
+import { TRACKS, useRace } from "@/lib/race";
 
 const DEFAULT_SIZE = 168;
 const WORLD = ISLAND_RADIUS + 12;
@@ -15,8 +17,114 @@ const view = { x: 0, z: 0 };
 const SIERRA_VIEW = [SIERRA.center[0] * 0.55, SIERRA.center[1] * 0.55] as const;
 const DESERT_VIEW = [DESERT.center[0] * 0.55, DESERT.center[1] * 0.55] as const;
 
-/** Minimapa (norte arriba): zonas, carreteras y el coche. Clic en una zona para ir. */
+/** Minimapa: el de la isla o, en el mundo de carreras, el trazado de la pista. */
 export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
+  const arena = useWorldMode((s) => s.arena);
+  return arena ? <ArenaMinimap size={size} /> : <IslandMinimap size={size} />;
+}
+
+/** Pista actual (norte arriba): trazado, meta, siguiente checkpoint y pilotos. */
+function ArenaMinimap({ size }: { size: number }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const trackId = useRace((s) => s.config.track);
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    const dpr = Math.min(window.devicePixelRatio, 2);
+    c.width = size * dpr;
+    c.height = size * dpr;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.scale(dpr, dpr);
+    const track = TRACKS[trackId];
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const [x, z] of track.path) {
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minZ = Math.min(minZ, z);
+      maxZ = Math.max(maxZ, z);
+    }
+    const cx = (minX + maxX) / 2;
+    const cz = (minZ + maxZ) / 2;
+    const k = (size * 0.4) / Math.max(1, Math.hypot(maxX - minX, maxZ - minZ) / 2);
+    const X = (x: number) => size / 2 + (x - cx) * k;
+    const Y = (z: number) => size / 2 + (z - cz) * k;
+    const bg = track.biome === "canon" ? "#e3b37a" : track.biome === "montana" ? "#9fb3a8" : "#5f9e4a";
+    let raf = 0;
+    let last = 0;
+    const draw = (t: number) => {
+      raf = requestAnimationFrame(draw);
+      if (t - last < 66) return;
+      last = t;
+      ctx.clearRect(0, 0, size, size);
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const [color, w] of [["#ffffff", 6], ["#3d3846", 3.5]] as const) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = w;
+        ctx.beginPath();
+        track.path.forEach(([x, z], i) => (i ? ctx.lineTo(X(x), Y(z)) : ctx.moveTo(X(x), Y(z))));
+        ctx.closePath();
+        ctx.stroke();
+      }
+      // Meta y siguiente checkpoint.
+      const [fx0, fz0] = track.start.position;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(X(fx0) - 4, Y(fz0) - 4, 8, 8);
+      ctx.fillStyle = "#1a1624";
+      ctx.fillRect(X(fx0) - 4, Y(fz0) - 4, 4, 4);
+      ctx.fillRect(X(fx0), Y(fz0), 4, 4);
+      const rs = useRace.getState();
+      const cp = rs.stage === "running" ? track.checkpoints[rs.next] : undefined;
+      if (cp) {
+        ctx.strokeStyle = "#ffd84d";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(X(cp[0]), Y(cp[1]), 5 + Math.sin(t / 150), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      for (const pl of useMP.getState().players) {
+        const lastS = remote.get(pl.id)?.at(-1);
+        if (!lastS) continue;
+        ctx.fillStyle = pl.color;
+        ctx.beginPath();
+        ctx.arc(X(lastS.d[0]!), Y(lastS.d[2]!), 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#1a1624";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+      const px = X(carState.position.x);
+      const py = Y(carState.position.z);
+      const fx = Math.sin(carState.yaw);
+      const fz = Math.cos(carState.yaw);
+      ctx.fillStyle = "#ff3b3b";
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(px + fx * 7, py + fz * 7);
+      ctx.lineTo(px - fx * 4 + fz * 4, py - fz * 4 - fx * 4);
+      ctx.lineTo(px - fx * 4 - fz * 4, py - fz * 4 + fx * 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [size, trackId]);
+  return (
+    <div className="pointer-events-auto rounded-full bg-white/90 p-1.5 shadow-lg backdrop-blur">
+      <canvas ref={canvas} style={{ width: size, height: size }} className="block rounded-full" role="img" aria-label="Mapa de la pista" />
+    </div>
+  );
+}
+
+/** Minimapa (norte arriba): zonas, carreteras y el coche. Clic en una zona para ir. */
+function IslandMinimap({ size = DEFAULT_SIZE }: { size?: number }) {
   const SIZE = size;
   const canvas = useRef<HTMLCanvasElement>(null);
 

@@ -3,9 +3,12 @@
  * Carreteras, plaza, zonas, rampas y objetos quedan planos (con transición suave).
  * La MISMA función alimenta la malla visual y la física (heightfield), así coinciden.
  */
+import { ARENA, ARENA_HALF, arenaHeight, arenaWater } from "@/lib/arena";
 import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RAMPS, RING_RADIUS, ROAD_WIDTH, TRAIL, ZONES, ZONE_PAD_RADIUS, PROP_SPOTS, CREEK, creekDistance, trailDistance, mudAt, SIERRA, SIERRA_ROAD, SIERRA_PLAZA, SIERRA_TRAIL, SUMMIT, polyNearest, riverNearest, DESERT, DESERT_ROAD, OASIS, MESAS } from "@/lib/world";
 
 /** Cubre la isla, la sierra del suroeste y el desierto del este (≈2.8 m por celda). */
+/** A partir de esta X empieza el mundo de carreras (ver lib/arena). */
+const ARENA_X0 = ARENA.center[0] - ARENA_HALF - 300;
 export const TERRAIN_SIZE = 610;
 export const TERRAIN_SEGMENTS = 218;
 export const BEACH_START = ISLAND_RADIUS - 2;
@@ -224,6 +227,7 @@ function carveCreek(x: number, z: number, h: number) {
 
 /** Altura del agua en (x, z) si el punto está sobre el arroyo o la laguna; null si no. */
 export function waterAt(x: number, z: number): number | null {
+  if (x > ARENA_X0) return arenaWater(x, z);
   if (Math.hypot(x - OASIS.position[0], z - OASIS.position[1]) < OASIS.radius) return OASIS.water;
   if (Math.hypot(x - SIERRA.center[0], z - SIERRA.center[1]) < SIERRA.radius + 26) {
     const rv = riverNearest(x, z);
@@ -283,6 +287,8 @@ const MUD_DEPTH = 0.4;
 
 /** Altura final del terreno en (x, z). */
 export function heightAt(x: number, z: number) {
+  // Mundo de carreras (lejos de la isla): su propia rejilla de alturas.
+  if (x > ARENA_X0) return arenaHeight(x, z);
   const r = Math.hypot(x, z);
   const er = r < 100 ? r : effectiveRadius(x, z);
   let relief = carveCreek(x, z, carveTrail(x, z, reliefAt(x, z)));

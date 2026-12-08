@@ -2,57 +2,31 @@
 
 import { create } from "zustand";
 import { heightAt } from "@/lib/terrain";
-import { RALLY, RING_RADIUS, SIERRA_ROAD, desertPoint } from "@/lib/world";
 import { carState } from "@/lib/carState";
-import { onMPEvent, sendRace, useMP } from "@/lib/multiplayer";
+import { onMPEvent, profileExtra, sendProfile, sendRace, useMP, type MPEvent } from "@/lib/multiplayer";
 import { useGame } from "@/store/useGame";
 import { applyEnv, currentEnv, envLock, randomEnv, type Env } from "@/lib/envSync";
+import { ARENA, ARENA_TRACK_IDS, arenaTracks, ensureArena, type ArenaTrack, type ArenaTrackId } from "@/lib/arena";
+import { VEHICLE_TYPES, type VehicleType } from "@/lib/garage";
+import { useWorldMode } from "@/lib/worldMode";
+import { cameraControl } from "@/lib/cameraControl";
 
 /**
- * Carreras en línea. El anfitrión de la sala abre el lobby, elige pista, vueltas, daños y choques,
- * y da la salida; cada jugador detecta sus propios checkpoints y los comparte con la sala.
- * La posición se calcula en cada cliente con lo que reportan los demás.
+ * Carreras en el mundo de carreras (lib/arena), en sala o en solitario (contrarreloj).
+ * Flujo tipo kart: lobby (pista, vueltas, daños, vehículo) → cuenta regresiva → carrera →
+ * al cruzar la meta, cámara de dron → podio → votación de la siguiente pista → otra carrera
+ * (o volver al mundo abierto). El anfitrión decide los cambios de fase; cada jugador detecta sus
+ * propios checkpoints y los comparte. En solitario los mensajes no salen del navegador.
  */
 
 // ── Pistas ──────────────────────────────────────────────────────
 
-export type TrackId = "circular" | "desierto" | "sierra" | "isla";
-export interface Track {
-  id: TrackId;
-  name: string;
-  emoji: string;
-  desc: string;
-  /** Circuito cerrado (se dan vueltas) o tramo de punto a punto. */
-  loop: boolean;
-  start: { position: [number, number]; yaw: number };
-  /** Checkpoints en orden; el último es la meta (en circuitos, la misma línea de salida). */
-  checkpoints: [number, number][];
-}
-
-const yawTo = (a: [number, number], b: [number, number]) => Math.atan2(b[0] - a[0], b[1] - a[1]);
-const ring = (deg: number): [number, number] => [Math.cos((deg * Math.PI) / 180) * RING_RADIUS, Math.sin((deg * Math.PI) / 180) * RING_RADIUS];
-
-function makeTracks(): Record<TrackId, Track> {
-  // Circular: una vuelta a la carretera de la isla, sentido horario visto en el mapa.
-  const ringStart = ring(75);
-  const ringCps = [120, 165, 210, 255, 300, 345, 390, 435].map((d) => ring(d));
-  // Desierto: sale del cañón, cruza la laguna del oasis, rodea las mesetas por las dunas y vuelve.
-  const dStart = desertPoint(165, 4);
-  const dCps = [desertPoint(204, 8), desertPoint(238, -10), desertPoint(248, -44), desertPoint(218, -38), desertPoint(192, -20), dStart];
-  // Sierra: tramo cuesta arriba por la carretera del puerto hasta el mirador del cañón.
-  const sPts = SIERRA_ROAD.points.map((p) => [p[0]!, p[1]!] as [number, number]);
-  const sStart = sPts[1]!;
-  return {
-    circular: { id: "circular", name: "Circuito de la isla", emoji: "🛣️", desc: "Asfalto, curvas largas y semáforos", loop: true, start: { position: ringStart, yaw: yawTo(ringStart, ring(80)) }, checkpoints: ringCps },
-    desierto: { id: "desierto", name: "Dunas del desierto", emoji: "🏜️", desc: "Tierra, saltos y la laguna del oasis", loop: true, start: { position: dStart, yaw: yawTo(dStart, dCps[0]!) }, checkpoints: dCps },
-    sierra: { id: "sierra", name: "Puerto de la sierra", emoji: "⛰️", desc: "Tramo cuesta arriba hasta el cañón", loop: false, start: { position: sStart, yaw: yawTo(sStart, sPts[2]!) }, checkpoints: sPts.slice(3) },
-    isla: { id: "isla", name: "Rally de la isla", emoji: "🏁", desc: "Campo a través hasta el mirador", loop: false, start: { position: RALLY.start.position, yaw: RALLY.start.yaw }, checkpoints: RALLY.checkpoints.map((c) => [c[0], c[1]] as [number, number]) },
-  };
-}
-export const TRACKS = makeTracks();
-export const TRACK_IDS = Object.keys(TRACKS) as TrackId[];
+export type TrackId = ArenaTrackId;
+export type Track = ArenaTrack & { loop: true };
+export const TRACKS = Object.fromEntries(Object.entries(arenaTracks()).map(([k, v]) => [k, { ...v, loop: true }])) as Record<TrackId, Track>;
+export const TRACK_IDS = ARENA_TRACK_IDS;
 /** Radio (m) para dar por pasado un checkpoint. */
-export const CP_RADIUS = 11;
+export const CP_RADIUS = 12;
 
 // ── Estado ──────────────────────────────────────────────────────
 
@@ -64,7 +38,8 @@ export interface RaceConfig {
   /** Coches fantasma: sin choques entre jugadores en toda la carrera. */
   ghost: boolean;
 }
-export type RaceStage = "off" | "lobby" | "countdown" | "running" | "results";
+export type RaceStage = "off" | "lobby" | "countdown" | "running" | "results" | "vote";
+export type Vote = TrackId | "random";
 
 export interface Progress {
   lap: number;
@@ -77,12 +52,24 @@ export interface Progress {
 /** Segundos de la cuenta regresiva. */
 export const RACE_COUNTDOWN = 4;
 /** Tras llegar el primero, segundos que tienen los demás para terminar. */
-const FINISH_GRACE = 45;
+export const FINISH_GRACE = 40;
+/** Segundos del podio antes de votar la siguiente pista. */
+export const RESULTS_TIME = 12;
+/** Segundos para votar. */
+export const VOTE_TIME = 15;
 
 interface RaceState {
   stage: RaceStage;
+  /** Contrarreloj (sin sala): todo pasa en este navegador. */
+  solo: boolean;
   config: RaceConfig;
   ready: Record<string, boolean>;
+  /** Vehículo elegido por cada piloto (lobby y votación). */
+  cars: Record<string, VehicleType>;
+  /** Mi vehículo para la próxima carrera. */
+  myCar: VehicleType;
+  /** Vehículo con el que corro ahora (null fuera de carrera). */
+  raceCar: VehicleType | null;
   /** Ids en orden de parrilla. */
   grid: string[];
   /** performance.now() del "¡YA!". */
@@ -97,14 +84,23 @@ interface RaceState {
   results: { id: string; time: number | null }[];
   /** Clima sorteado para esta carrera. */
   env: Env | null;
+  votes: Record<string, Vote>;
+  /** Fin (performance.now()) del podio o de la votación. */
+  phaseEndsAt: number;
+  /** Récord propio batido en esta carrera. */
+  newBest: boolean;
 }
 
-const DEFAULT_CONFIG: RaceConfig = { track: "desierto", laps: 2, damage: "arcade", ghost: false };
+const DEFAULT_CONFIG: RaceConfig = { track: "bosque", laps: 2, damage: "arcade", ghost: false };
 
 export const useRace = create<RaceState>(() => ({
   stage: "off",
+  solo: false,
   config: DEFAULT_CONFIG,
   ready: {},
+  cars: {},
+  myCar: "clasica",
+  raceCar: null,
   grid: [],
   goAt: 0,
   firstFinishAt: null,
@@ -113,25 +109,70 @@ export const useRace = create<RaceState>(() => ({
   lap: 1,
   results: [],
   env: null,
+  votes: {},
+  phaseEndsAt: 0,
+  newBest: false,
 }));
 
 /** Reloj en vivo (s), sin re-renderizar React. */
 export const raceClock = { time: 0 };
 
-const me = () => useMP.getState().selfId ?? "";
+export const me = () => useMP.getState().selfId ?? "solo";
 export const isHost = () => {
+  if (useRace.getState().solo) return true;
   const s = useMP.getState();
   return !!s.selfId && s.hostId === s.selfId;
 };
-export const lapsFor = (c: RaceConfig) => (TRACKS[c.track].loop ? c.laps : 1);
+export const lapsFor = (c: RaceConfig) => c.laps;
 
-// ── Acciones locales ────────────────────────────────────────────
+// ── Récords (contrarreloj y en sala) ────────────────────────────
 
-/** Abre el lobby (si eres el anfitrión, también para toda la sala). */
-export function openLobby() {
+const bestKey = (track: TrackId, laps: number) => `cv3d:best:${track}:${laps}`;
+export function bestTime(track: TrackId, laps: number): number | null {
+  try {
+    const v = Number(localStorage.getItem(bestKey(track, laps)));
+    return v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+function saveBest(track: TrackId, laps: number, t: number) {
+  const prev = bestTime(track, laps);
+  if (prev !== null && prev <= t) return false;
+  try {
+    localStorage.setItem(bestKey(track, laps), String(t));
+  } catch {
+    /* sin localStorage */
+  }
+  return true;
+}
+
+// ── Envío: a la sala o, en solitario, directo a este navegador ──
+
+function send(d: Record<string, unknown>) {
+  if (useRace.getState().solo) {
+    const id = me();
+    queueMicrotask(() => handle({ t: "r", id, host: true, d }, true));
+    return;
+  }
+  sendRace(d);
+}
+
+// ── Acciones ────────────────────────────────────────────────────
+
+/** Pre-calcula el mapa de carreras sin trabar la interfaz justo al dar la salida. */
+function prewarm() {
+  setTimeout(() => ensureArena(), 60);
+}
+
+/** Abre el lobby. En solitario es la contrarreloj; en sala, el anfitrión lo abre para todos. */
+export function openLobby(solo = false) {
   const st = useRace.getState();
   if (st.stage === "countdown" || st.stage === "running") return;
-  useRace.setState({ stage: "lobby", ready: {} });
+  const myCar = st.raceCar ?? useMP.getState().car.type;
+  useRace.setState({ stage: "lobby", solo, ready: {}, myCar, cars: { [me()]: myCar } });
+  prewarm();
+  if (solo) return;
   if (isHost()) sendRace({ k: "lobby", config: st.config });
   else sendRace({ k: "hello" });
 }
@@ -140,73 +181,153 @@ export function setConfig(patch: Partial<RaceConfig>) {
   if (!isHost()) return;
   const config = { ...useRace.getState().config, ...patch };
   useRace.setState({ config });
-  sendRace({ k: "cfg", config });
+  if (!useRace.getState().solo) sendRace({ k: "cfg", config });
+}
+
+/** Elige vehículo para la próxima carrera. */
+export function pickCar(type: VehicleType) {
+  const s = useRace.getState();
+  useRace.setState({ myCar: type, cars: { ...s.cars, [me()]: type } });
+  if (!s.solo && (s.stage === "lobby" || s.stage === "vote")) sendRace({ k: "car", type });
 }
 
 export function setReady(v: boolean) {
-  sendRace({ k: "ready", v });
+  send({ k: "ready", v, car: useRace.getState().myCar });
 }
 
 /** Salida: el anfitrión fija la parrilla con quienes están listos. */
 export function startRace() {
   if (!isHost()) return;
-  const s = useMP.getState();
-  const ready = useRace.getState().ready;
-  // Corren el anfitrión y quienes marcaron "Listo" en el lobby.
-  const grid = [s.selfId!, ...s.players.filter((p) => ready[p.id]).map((p) => p.id)];
-  sendRace({ k: "start", grid, config: useRace.getState().config, env: randomEnv() });
+  const s = useRace.getState();
+  const ids = s.solo ? [me()] : [me(), ...useMP.getState().players.filter((p) => s.ready[p.id]).map((p) => p.id)];
+  send({ k: "start", grid: ids, config: s.config, env: randomEnv(), cars: { ...s.cars, [me()]: s.myCar } });
 }
 
-/** Sale de la carrera (vuelve al mundo abierto). El anfitrión la cierra para todos. */
+/** Vuelve al mundo abierto. El anfitrión, si estaba en una carrera de la sala, la termina para todos. */
 export function leaveRace() {
-  if (isHost() && useRace.getState().stage !== "off") sendRace({ k: "end" });
-  else if (useRace.getState().stage === "lobby") sendRace({ k: "ready", v: false });
+  const s = useRace.getState();
+  if (!s.solo && s.stage !== "off") {
+    if (isHost() && s.stage !== "lobby") sendRace({ k: "end" });
+    else if (isHost()) sendRace({ k: "end" });
+    else if (s.stage === "lobby") sendRace({ k: "ready", v: false });
+    else sendRace({ k: "quit" });
+  }
   resetLocal();
 }
 
+/** Repetir la misma pista (solo en contrarreloj o el anfitrión). */
+export function restartRace() {
+  if (!isHost()) return;
+  const s = useRace.getState();
+  send({ k: "start", grid: s.solo ? [me()] : sessionIds(), config: s.config, env: randomEnv(), cars: { ...s.cars, [me()]: s.myCar } });
+}
+
+/** Pasar ya a la votación (sin esperar a que acabe el podio). */
+export function goVote() {
+  if (useRace.getState().stage !== "results") return;
+  if (isHost()) send({ k: "voteopen" });
+  else enterVote();
+}
+
+export function vote(v: Vote) {
+  const s = useRace.getState();
+  useRace.setState({ votes: { ...s.votes, [me()]: v } });
+  send({ k: "vote", v, car: s.myCar });
+}
+
+// ── Mundo de carreras: entrar y salir ───────────────────────────
+
+/** Dónde estaba el coche en la isla, para volver ahí al salir. */
+let islandPose: { position: [number, number, number]; yaw: number } | null = null;
 /** Clima de antes de la carrera, para devolverlo al salir. */
 let worldEnv: Env | null = null;
+
+function enterArena() {
+  if (useWorldMode.getState().arena) return false;
+  const p = carState.position;
+  if (p.x < ARENA.center[0] - 1000) islandPose = { position: [p.x, p.y + 1, p.z], yaw: carState.yaw };
+  ensureArena();
+  useWorldMode.setState({ arena: true });
+  return true;
+}
+
+function exitArena() {
+  if (!useWorldMode.getState().arena) return;
+  useWorldMode.setState({ arena: false });
+  const pose = islandPose ?? { position: [0, 4, 30] as [number, number, number], yaw: 0 };
+  carState.placeRequest = { position: [pose.position[0], heightAt(pose.position[0], pose.position[2]) + 1.4, pose.position[2]], yaw: pose.yaw, repair: true };
+  islandPose = null;
+}
+
+function setRaceCar(type: VehicleType | null) {
+  useRace.setState({ raceCar: type });
+  profileExtra.raceType = type;
+  sendProfile();
+}
 
 function resetLocal() {
   envLock.race = false;
   if (worldEnv) applyEnv(worldEnv);
   worldEnv = null;
-  useRace.setState({ stage: "off", ready: {}, progress: {}, results: [], firstFinishAt: null, next: 0, lap: 1 });
+  exitArena();
+  setRaceCar(null);
+  cameraControl.drone.active = false;
+  cameraControl.drone.target = null;
+  useRace.setState({ stage: "off", solo: false, ready: {}, progress: {}, results: [], firstFinishAt: null, next: 0, lap: 1, votes: {}, grid: [], newBest: false });
   carState.frozen = false;
   carState.respawnPoint = null;
   carState.respawnDelay = null;
   carState.noDamage = false;
 }
 
-/** Posición de salida en la parrilla: de dos en dos, 7 m entre filas. */
+/** Posición de salida en la parrilla: de dos en dos, 7 m entre filas, siguiendo el trazado hacia atrás. */
 export function gridSlot(track: Track, i: number): { position: [number, number, number]; yaw: number } {
-  const [sx, sz] = track.start.position;
-  const fx = Math.sin(track.start.yaw);
-  const fz = Math.cos(track.start.yaw);
-  const back = 6 + Math.floor(i / 2) * 7;
-  const side = i % 2 === 0 ? -2.4 : 2.4;
-  const x = sx - fx * back + fz * side;
-  const z = sz - fz * back - fx * side;
-  return { position: [x, heightAt(x, z) + 1.5, z], yaw: track.start.yaw };
+  const n = track.path.length;
+  const back = 8 + Math.floor(i / 2) * 7;
+  const k = (n - Math.round(back / 5)) % n;
+  const a = track.path[(k - 1 + n) % n]!;
+  const b = track.path[(k + 1) % n]!;
+  const yaw = Math.atan2(b[0] - a[0], b[1] - a[1]);
+  const side = i % 2 === 0 ? -2.8 : 2.8;
+  const x = track.path[k]![0] + Math.cos(yaw) * side;
+  const z = track.path[k]![1] - Math.sin(yaw) * side;
+  return { position: [x, heightAt(x, z) + 1.5, z], yaw };
 }
 
-function beginCountdown(grid: string[], config: RaceConfig, env?: Env) {
+function beginCountdown(grid: string[], config: RaceConfig, env: Env | undefined, cars: Record<string, VehicleType>) {
+  const mine = me();
+  const s = useRace.getState();
+  if (!grid.includes(mine)) {
+    // No estaba listo: se queda en la isla.
+    if (s.stage === "lobby") {
+      useRace.setState({ stage: "off" });
+      useGame.getState().showNotice("🏁 La carrera empezó sin ti (marca «Estoy listo» la próxima)", 3500);
+    }
+    return;
+  }
   if (env) {
     if (!worldEnv) worldEnv = currentEnv();
     envLock.race = true;
     applyEnv(env);
   }
+  const first = enterArena();
   const track = TRACKS[config.track];
-  const idx = Math.max(0, grid.indexOf(me()));
-  const slot = gridSlot(track, idx);
+  const slot = gridSlot(track, Math.max(0, grid.indexOf(mine)));
+  setRaceCar(cars[mine] ?? s.myCar);
   carState.placeRequest = { ...slot, repair: true };
   carState.frozen = true;
   carState.respawnPoint = slot;
   carState.noDamage = config.damage === "off";
   carState.respawnDelay = config.damage === "arcade" ? 1.5 : null;
+  cameraControl.drone.active = false;
+  cameraControl.drone.target = null;
+  cameraControl.mode = "chase";
+  cameraControl.recenterNow = true;
   const progress: Record<string, Progress> = {};
   for (const id of grid) progress[id] = { lap: 1, cp: 0, t: 0, finished: null };
-  useRace.setState({ stage: "countdown", config, grid, goAt: performance.now() + RACE_COUNTDOWN * 1000, progress, next: 0, lap: 1, results: [], firstFinishAt: null, env: env ?? null });
+  // La primera vez se deja un poco más de margen: el mapa se está montando.
+  const wait = (RACE_COUNTDOWN + (first ? 2 : 0)) * 1000;
+  useRace.setState({ stage: "countdown", config, grid, cars: { ...s.cars, ...cars }, goAt: performance.now() + wait, progress, next: 0, lap: 1, results: [], firstFinishAt: null, env: env ?? null, votes: {}, newBest: false });
   raceClock.time = 0;
 }
 
@@ -222,14 +343,18 @@ export function passCheckpoint() {
   const nextPt = track.checkpoints[(cpIndex + 1) % track.checkpoints.length]!;
   carState.respawnPoint = { position: [x, heightAt(x, z) + 1.6, z], yaw: Math.atan2(nextPt[0] - x, nextPt[1] - z) };
   if (lastCp && s.lap >= total) {
-    sendRace({ k: "fin", t });
+    send({ k: "fin", t });
     useRace.setState({ next: track.checkpoints.length });
+    // Terminado: el coche frena solo y la cámara pasa a modo dron.
+    carState.frozen = true;
+    cameraControl.drone.active = true;
+    cameraControl.drone.target = null;
     return "finish" as const;
   }
   const next = lastCp ? 0 : cpIndex + 1;
   const lap = lastCp ? s.lap + 1 : s.lap;
   useRace.setState({ next, lap });
-  sendRace({ k: "cp", lap, cp: next, t });
+  send({ k: "cp", lap, cp: next, t });
   return lastCp ? ("lap" as const) : ("cp" as const);
 }
 
@@ -247,96 +372,169 @@ export function standings(): string[] {
   });
 }
 
+/** Pilotos de la sesión que siguen en la sala. */
+function sessionIds() {
+  const s = useRace.getState();
+  if (s.solo) return [me()];
+  const present = new Set([me(), ...useMP.getState().players.map((p) => p.id)]);
+  return s.grid.filter((id) => present.has(id));
+}
+
 function finishCheck() {
   const s = useRace.getState();
   if (s.stage !== "running") return;
-  const ids = s.grid.filter((id) => id === me() || useMP.getState().players.some((p) => p.id === id));
+  const ids = sessionIds();
   const allDone = ids.every((id) => s.progress[id]?.finished !== null && s.progress[id]?.finished !== undefined);
   const timeout = s.firstFinishAt !== null && performance.now() - s.firstFinishAt > FINISH_GRACE * 1000;
   if (!allDone && !timeout) return;
   const order = standings().filter((id) => ids.includes(id));
-  useRace.setState({ stage: "results", results: order.map((id) => ({ id, time: s.progress[id]?.finished ?? null })) });
-  carState.frozen = false;
-  carState.respawnPoint = null;
-  carState.respawnDelay = null;
-  carState.noDamage = false;
+  const mine = s.progress[me()]?.finished ?? null;
+  const newBest = mine !== null && saveBest(s.config.track, s.config.laps, mine);
+  useRace.setState({ stage: "results", results: order.map((id) => ({ id, time: s.progress[id]?.finished ?? null })), phaseEndsAt: performance.now() + RESULTS_TIME * 1000, newBest });
+  carState.frozen = true;
+  cameraControl.drone.active = true;
+}
+
+function enterVote() {
+  const s = useRace.getState();
+  if (s.stage !== "results") return;
+  useRace.setState({ stage: "vote", votes: {}, phaseEndsAt: performance.now() + (s.solo ? 1e9 : VOTE_TIME * 1000) });
+}
+
+/** El anfitrión cuenta los votos y da la salida de la siguiente. */
+function resolveVote() {
+  const s = useRace.getState();
+  const ids = sessionIds();
+  const tally: Record<string, number> = {};
+  for (const id of ids) {
+    const v = s.votes[id];
+    if (v) tally[v] = (tally[v] ?? 0) + 1;
+  }
+  const max = Math.max(0, ...Object.values(tally));
+  const top = Object.keys(tally).filter((k) => tally[k] === max) as Vote[];
+  let pick: Vote = top.length ? top[Math.floor(Math.random() * top.length)]! : "random";
+  if (pick === "random") pick = TRACK_IDS[Math.floor(Math.random() * TRACK_IDS.length)]!;
+  send({ k: "start", grid: ids, config: { ...s.config, track: pick }, env: randomEnv(), cars: { ...s.cars, [me()]: s.myCar } });
+}
+
+/** Cada medio segundo (RaceDriver): fin de carrera, paso a votación y recuento. */
+export function raceTick() {
+  const s = useRace.getState();
+  if (s.stage === "running") finishCheck();
+  else if (s.stage === "results" && !s.solo && performance.now() > s.phaseEndsAt) {
+    if (isHost()) send({ k: "voteopen" });
+    else enterVote();
+  } else if (s.stage === "vote" && isHost()) {
+    const ids = sessionIds();
+    const all = ids.length > 0 && ids.every((id) => s.votes[id]);
+    if (all || performance.now() > s.phaseEndsAt) resolveVote();
+  }
 }
 export const checkRaceEnd = finishCheck;
 
-// ── Mensajes de la sala ─────────────────────────────────────────
+// ── Mensajes ────────────────────────────────────────────────────
 
 interface RaceMsg {
   k: string;
   to?: string;
   env?: { tod?: number; rain?: boolean };
   config?: RaceConfig;
-  v?: boolean;
+  v?: boolean | Vote;
+  type?: VehicleType;
+  car?: VehicleType;
+  cars?: Record<string, VehicleType>;
   grid?: string[];
   lap?: number;
   cp?: number;
   t?: number;
 }
 
-if (typeof window !== "undefined") {
-  onMPEvent((e) => {
-    if (e.t === "join") {
-      // Alguien entró mientras el anfitrión arma una carrera: se le abre el lobby a él.
-      const s = useRace.getState();
-      if (isHost() && s.stage === "lobby") sendRace({ k: "invite", to: e.id, config: s.config });
+const validCar = (c: unknown): c is VehicleType => typeof c === "string" && (VEHICLE_TYPES as string[]).includes(c);
+const validTrack = (t: unknown): t is TrackId => typeof t === "string" && (TRACK_IDS as string[]).includes(t);
+const cleanCars = (c: unknown) => Object.fromEntries(Object.entries((c as Record<string, unknown>) ?? {}).filter(([, v]) => validCar(v))) as Record<string, VehicleType>;
+
+function handle(e: MPEvent, local = false) {
+  const st = useRace.getState();
+  if (st.solo && !local) return;
+  if (e.t === "join") {
+    // Alguien entró mientras el anfitrión arma una carrera: se le abre el lobby a él.
+    if (isHost() && st.stage === "lobby") sendRace({ k: "invite", to: e.id, config: st.config });
+    return;
+  }
+  if (e.t === "leave") {
+    // Salí de la sala (sin id) o se fue alguien: ¿termina la carrera?
+    if (!e.id) resetLocal();
+    else finishCheck();
+    return;
+  }
+  if (e.t !== "r" || !e.id) return;
+  const d = e.d as RaceMsg;
+  const s = useRace.getState();
+  switch (d.k) {
+    case "lobby":
+      if (!e.host || !d.config) return;
+      if (s.stage !== "off" && s.stage !== "lobby") return;
+      useRace.setState({ stage: "lobby", config: d.config, ready: {}, myCar: s.raceCar ?? useMP.getState().car.type });
+      prewarm();
+      return;
+    case "invite":
+      if (!e.host || !d.config || d.to !== useMP.getState().selfId || s.stage !== "off") return;
+      useRace.setState({ stage: "lobby", config: d.config, ready: {}, myCar: useMP.getState().car.type });
+      prewarm();
+      useGame.getState().showNotice("🏁 Se está armando una carrera: elige vehículo y márcate como listo", 3500);
+      return;
+    case "cfg":
+      if (e.host && d.config && validTrack(d.config.track)) useRace.setState({ config: d.config });
+      return;
+    case "hello":
+      if (isHost() && s.stage === "lobby") sendRace({ k: "cfg", config: s.config });
+      return;
+    case "ready":
+      useRace.setState({ ready: { ...s.ready, [e.id]: !!d.v }, cars: validCar(d.car) ? { ...s.cars, [e.id]: d.car } : s.cars });
+      return;
+    case "car":
+      if (validCar(d.type)) useRace.setState({ cars: { ...s.cars, [e.id]: d.type } });
+      return;
+    case "start": {
+      if (!e.host || !d.grid || !d.config || !validTrack(d.config.track)) return;
+      if (s.stage === "countdown" || s.stage === "running" || s.stage === "off") return;
+      const env = d.env && (d.env.tod === 0 || d.env.tod === 1 || d.env.tod === 2) ? ({ tod: d.env.tod, rain: !!d.env.rain } as Env) : undefined;
+      beginCountdown(d.grid, d.config, env, cleanCars(d.cars));
       return;
     }
-    if (e.t === "leave") {
-      // Salí de la sala (sin id) o se fue alguien: ¿termina la carrera?
-      if (!e.id) resetLocal();
-      else finishCheck();
+    case "end":
+      if (e.host && s.stage !== "off") {
+        if (s.stage !== "lobby") useGame.getState().showNotice("🏁 El anfitrión terminó la sesión de carreras", 2800);
+        resetLocal();
+      }
+      return;
+    case "quit":
+      useRace.setState({ grid: s.grid.filter((id) => id !== e.id) });
+      finishCheck();
+      return;
+    case "cp": {
+      const p = s.progress[e.id];
+      if (!p) return;
+      useRace.setState({ progress: { ...s.progress, [e.id]: { ...p, lap: d.lap ?? p.lap, cp: d.cp ?? p.cp, t: d.t ?? p.t } } });
       return;
     }
-    if (e.t !== "r" || !e.id) return;
-    const d = e.d as RaceMsg;
-    const s = useRace.getState();
-    switch (d.k) {
-      case "lobby":
-        if (!e.host || !d.config) return;
-        if (s.stage === "countdown" || s.stage === "running") return;
-        useRace.setState({ stage: "lobby", config: d.config, ready: {} });
-        return;
-      case "invite":
-        if (!e.host || !d.config || d.to !== useMP.getState().selfId || s.stage !== "off") return;
-        useRace.setState({ stage: "lobby", config: d.config, ready: {} });
-        useGame.getState().showNotice("🏁 Se está armando una carrera: márcate como listo", 3500);
-        return;
-      case "cfg":
-        if (e.host && d.config) useRace.setState({ config: d.config });
-        return;
-      case "hello":
-        // Alguien abrió el lobby: el anfitrión le reenvía la configuración.
-        if (isHost() && s.stage === "lobby") sendRace({ k: "cfg", config: s.config });
-        return;
-      case "ready":
-        useRace.setState({ ready: { ...s.ready, [e.id]: !!d.v } });
-        return;
-      case "start":
-        if (!e.host || !d.grid || !d.config) return;
-        // Solo corren quienes estaban en el lobby (los demás siguen paseando).
-        if (s.stage !== "lobby" && s.stage !== "results") return;
-        beginCountdown(d.grid, d.config, d.env && (d.env.tod === 0 || d.env.tod === 1 || d.env.tod === 2) ? { tod: d.env.tod, rain: !!d.env.rain } : undefined);
-        return;
-      case "end":
-        if (e.host) resetLocal();
-        return;
-      case "cp": {
-        const p = s.progress[e.id];
-        if (!p) return;
-        useRace.setState({ progress: { ...s.progress, [e.id]: { ...p, lap: d.lap ?? p.lap, cp: d.cp ?? p.cp, t: d.t ?? p.t } } });
-        return;
-      }
-      case "fin": {
-        const p = s.progress[e.id];
-        if (!p) return;
-        useRace.setState({ progress: { ...s.progress, [e.id]: { ...p, finished: d.t ?? 0, t: d.t ?? p.t } }, firstFinishAt: s.firstFinishAt ?? performance.now() });
-        finishCheck();
-        return;
-      }
+    case "fin": {
+      const p = s.progress[e.id];
+      if (!p) return;
+      useRace.setState({ progress: { ...s.progress, [e.id]: { ...p, finished: d.t ?? 0, t: d.t ?? p.t } }, firstFinishAt: s.firstFinishAt ?? performance.now() });
+      finishCheck();
+      return;
     }
-  });
+    case "voteopen":
+      if (e.host) enterVote();
+      return;
+    case "vote": {
+      const v = d.v;
+      if (v !== "random" && !validTrack(v)) return;
+      useRace.setState({ votes: { ...s.votes, [e.id]: v }, cars: validCar(d.car) ? { ...s.cars, [e.id]: d.car } : s.cars });
+      return;
+    }
+  }
 }
+
+if (typeof window !== "undefined") onMPEvent((e) => handle(e));

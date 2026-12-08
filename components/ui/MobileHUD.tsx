@@ -179,7 +179,7 @@ function MobileRoomChip() {
 }
 
 /** Interfaz para móvil en horizontal. Los mensajes comunes (avisos, prompts) los pone el HUD. */
-export default function MobileHUD({ zonePill }: { zonePill: React.ReactNode }) {
+export default function MobileHUD({ zonePill, arena = false }: { zonePill: React.ReactNode; arena?: boolean }) {
   const setOpenPanel = useGame((s) => s.setOpenPanel);
   return (
     <>
@@ -191,7 +191,7 @@ export default function MobileHUD({ zonePill }: { zonePill: React.ReactNode }) {
           </Link>
           <div className="origin-left scale-90">{zonePill}</div>
         </div>
-        <MissionChip />
+        {!arena && <MissionChip />}
         <MobileRoomChip />
         <PlayButton className="pointer-events-auto" />
         <button
