@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { CuboidCollider, CylinderCollider, RigidBody, type RapierRigidBody } from "@react-three/rapier";
 import { BufferAttribute, CanvasTexture, CircleGeometry, Color, DodecahedronGeometry, MeshStandardMaterial, PlaneGeometry, Quaternion, RepeatWrapping, SRGBColorSpace, Vector3 } from "three";
-import { PENDULUM_ARM, PENDULUM_PIVOT, arenaHazards, arenaHeight, arenaTracks, pendulumAngle, type ArenaTrackId, type Biome, type HazardPose } from "@/lib/arena";
+import { ARENA, MEGA, PENDULUM_ARM, PENDULUM_PIVOT, WHOOPS, arenaHazards, arenaHeight, arenaTracks, pendulumAngle, type ArenaTrackId, type Biome, type HazardPose } from "@/lib/arena";
 import { carState } from "@/lib/carState";
 import { raceClock, useRace } from "@/lib/race";
 import { gameAudio } from "@/lib/audio";
@@ -16,6 +16,9 @@ import { useGame } from "@/store/useGame";
  *  - Charcos (lodo / arena suelta / nieve): frenan y quitan agarre (los aplica Car con arenaMudAt).
  *  - Turbos en el piso: te lanzan hacia delante.
  *  - Rocas en chicana: hay que esquivarlas.
+ *  - Mega rampas (pista naranja de juguete): turbo → rampa → foso → aterrizaje. Si caes al foso,
+ *    vuelves al último checkpoint.
+ *  - Túneles con paredes y luces, lomitas que hacen saltar y zonas de reparación automática.
  * Va dentro de <Physics> (tiene colisionadores).
  */
 
@@ -203,6 +206,352 @@ function Boosts({ list }: { list: HazardPose[] }) {
   );
 }
 
+// ── Mega rampa ──────────────────────────────────────────────────
+
+const TOY_ORANGE = "#ff7a1a";
+const TOY_BLUE = "#1e6bff";
+const PIT: Record<Biome, { color: string; glow: string; label: string }> = {
+  bosque: { color: "#16324a", glow: "#3fd0ff", label: "💦 ¡Al agua!" },
+  canon: { color: "#7a1606", glow: "#ff5a1f", label: "🌋 ¡A la lava!" },
+  montana: { color: "#0e2340", glow: "#9fe8ff", label: "🧊 ¡Al hielo!" },
+};
+/** Media del grosor de las rampas (m): macizas, para que no se vean como una tabla. */
+const RAMP_T = 1.2;
+
+/** Textura del foso: manchas que brillan (lava / agua / hielo según el mundo). */
+function pitTexture(base: string, glow: string) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d")!;
+  g.fillStyle = base;
+  g.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 40; i++) {
+    const x = (i * 53) % 128;
+    const y = (i * 97) % 128;
+    const r = 6 + ((i * 31) % 14);
+    const grad = g.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, glow);
+    grad.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
+  }
+  const t = new CanvasTexture(c);
+  t.colorSpace = SRGBColorSpace;
+  t.wrapS = t.wrapT = RepeatWrapping;
+  t.repeat.set(3, 2);
+  return t;
+}
+
+/** Rectángulo pegado al terreno (marco local de la rampa: x a la derecha, z hacia delante). */
+function drapedRect(m: HazardPose, w: number, z0: number, z1: number, lift: number) {
+  const g = new PlaneGeometry(w, z1 - z0, 12, 10).rotateX(-Math.PI / 2);
+  const pos = g.getAttribute("position") as BufferAttribute;
+  const s = Math.sin(m.yaw);
+  const c = Math.cos(m.yaw);
+  for (let i = 0; i < pos.count; i++) {
+    const lx = pos.getX(i);
+    const lz = pos.getZ(i) + (z0 + z1) / 2;
+    // Local → mundo: adelante = (sin, cos), derecha = (cos, −sin).
+    const wx = m.x + s * lz + c * lx;
+    const wz = m.z + c * lz - s * lx;
+    pos.setZ(i, lz);
+    pos.setY(i, arenaHeight(wx, wz) + lift);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+function MegaJump({ m, biome }: { m: HazardPose & { yEnd: number }; biome: Biome }) {
+  const { rampLen, gap, landLen, width, pitWidth } = MEGA;
+  // Un poco hundida: el borde de entrada queda al ras del suelo aunque el terreno no sea exacto.
+  const y0 = m.y - 0.15;
+  // Si el suelo sube hacia el aterrizaje, la rampa de subida crece y la de bajada se achata: así el
+  // borde del aterrizaje siempre queda por debajo del de despegue (no se choca de frente con él).
+  const rampH = Math.max(MEGA.rampH, m.yEnd - y0 + 1.6);
+  const landH = Math.max(0.8, Math.min(MEGA.landH, y0 + rampH - 0.4 - m.yEnd));
+  const a = Math.atan2(rampH, rampLen);
+  const b = Math.atan2(landH, landLen);
+  const z1 = rampLen + gap;
+  const slopeA = Math.hypot(rampLen, rampH);
+  const slopeB = Math.hypot(landLen, landH);
+  const yTop = m.yEnd + landH;
+  const pit = PIT[biome];
+  const res = useMemo(() => {
+    const tex = pitTexture(pit.color, pit.glow);
+    return {
+      tex,
+      pitGeo: drapedRect(m, pitWidth, rampLen - 0.5, z1 + 0.5, 0.3),
+      pitMat: new MeshStandardMaterial({ map: tex, emissive: new Color(pit.glow), emissiveMap: tex, emissiveIntensity: 0.9, roughness: 0.3, polygonOffset: true, polygonOffsetFactor: -2 }),
+      orange: new MeshStandardMaterial({ color: TOY_ORANGE, roughness: 0.35, metalness: 0.05 }),
+      blue: new MeshStandardMaterial({ color: TOY_BLUE, roughness: 0.4 }),
+      white: new MeshStandardMaterial({ color: "#ffffff", emissive: new Color("#ffffff"), emissiveIntensity: 0.4 }),
+    };
+  }, [m, pit, pitWidth, rampLen, z1]);
+  useEffect(
+    () => () => {
+      res.tex.dispose();
+      res.pitGeo.dispose();
+      for (const k of ["pitMat", "orange", "blue", "white"] as const) res[k].dispose();
+    },
+    [res],
+  );
+  // Rampa de subida: su cara de arriba va de (z=0, y0) a (z=rampLen, y0+rampH).
+  const kick: [number, number, number] = [0, y0 + rampH / 2 - RAMP_T * Math.cos(a), rampLen / 2 + RAMP_T * Math.sin(a)];
+  // Rampa de bajada: de (z1, yTop) a (z1+landLen, yEnd).
+  const land: [number, number, number] = [0, yTop - landH / 2 - RAMP_T * Math.cos(b), z1 + landLen / 2 - RAMP_T * Math.sin(b)];
+  const rails = (len: number) =>
+    [-1, 1].map((sd) => (
+      <mesh key={sd} position={[sd * (width / 2 + 0.2), RAMP_T + 0.25, 0]} material={res.blue} castShadow>
+        <boxGeometry args={[0.4, 0.5, len]} />
+      </mesh>
+    ));
+  const pillars = (zs: number[], topAt: (z: number) => number) =>
+    zs.map((z) =>
+      [-1, 1].map((sd) => {
+        const top = topAt(z);
+        const h = Math.max(0.5, top - (y0 - 4));
+        return (
+          <mesh key={`${z}${sd}`} position={[sd * (width / 2 - 0.8), top - h / 2, z]} material={res.blue}>
+            <cylinderGeometry args={[0.35, 0.35, h, 8]} />
+          </mesh>
+        );
+      }),
+    );
+  return (
+    <>
+      <RigidBody type="fixed" colliders={false} position={[m.x, 0, m.z]} rotation={[0, m.yaw, 0]} name="mega">
+        <group position={kick} rotation={[-a, 0, 0]}>
+          <CuboidCollider args={[width / 2, RAMP_T, slopeA / 2]} friction={1.2} />
+          <mesh material={res.orange} castShadow receiveShadow>
+            <boxGeometry args={[width, RAMP_T * 2, slopeA]} />
+          </mesh>
+          <mesh position={[0, RAMP_T + 0.01, 0]} rotation-x={-Math.PI / 2} material={res.white}>
+            <planeGeometry args={[0.35, slopeA * 0.9]} />
+          </mesh>
+          {rails(slopeA)}
+        </group>
+        <group position={land} rotation={[b, 0, 0]}>
+          <CuboidCollider args={[width / 2, RAMP_T, slopeB / 2]} friction={1.2} />
+          <mesh material={res.orange} castShadow receiveShadow>
+            <boxGeometry args={[width, RAMP_T * 2, slopeB]} />
+          </mesh>
+          <mesh position={[0, RAMP_T + 0.01, 0]} rotation-x={-Math.PI / 2} material={res.white}>
+            <planeGeometry args={[0.35, slopeB * 0.9]} />
+          </mesh>
+          {rails(slopeB)}
+        </group>
+        {pillars([rampLen * 0.55, rampLen - 0.8], (z) => y0 + (rampH * z) / rampLen - 0.3)}
+        {pillars([z1 + 0.8, z1 + landLen * 0.45], (z) => yTop - (landH * (z - z1)) / landLen - 0.3)}
+      </RigidBody>
+      <mesh geometry={res.pitGeo} material={res.pitMat} position={[m.x, 0, m.z]} rotation-y={m.yaw} />
+    </>
+  );
+}
+
+/** Caer al foso de una mega rampa: de vuelta al último checkpoint (protegido unos segundos). */
+function PitWatch({ megas, biome }: { megas: (HazardPose & { yEnd: number })[]; biome: Biome }) {
+  const last = useRef(-1e9);
+  /** Desde cuándo está atorado (colgando del borde de la rampa sobre el foso, casi parado). */
+  const stuckSince = useRef(0);
+  useFrame(() => {
+    const now = performance.now();
+    if (now - last.current < 1500 || carState.frozen || carState.destroyed) return;
+    let stuck = false;
+    const c = carState.position;
+    for (const m of megas) {
+      const dx = c.x - m.x;
+      const dz = c.z - m.z;
+      const along = dx * Math.sin(m.yaw) + dz * Math.cos(m.yaw);
+      const side = dx * Math.cos(m.yaw) - dz * Math.sin(m.yaw);
+      if (along < MEGA.rampLen - 3 || along > MEGA.rampLen + MEGA.gap || Math.abs(side) > MEGA.pitWidth / 2) continue;
+      const slow = Math.hypot(carState.velocity.x, carState.velocity.z) < 1.5;
+      if (slow) stuck = true;
+      const fell = along > MEGA.rampLen + 0.5 && c.y < arenaHeight(c.x, c.z) + 1.4;
+      const hanging = slow && now - stuckSince.current > 2000 && stuckSince.current > 0;
+      if (!fell && !hanging) continue; // aún volando (o subiendo la rampa)
+      last.current = now;
+      stuckSince.current = 0;
+      const rp = carState.respawnPoint;
+      const back = MEGA.boostBefore + 25;
+      carState.placeRequest = rp ? { ...rp } : { position: [m.x - Math.sin(m.yaw) * back, m.y + 1.6, m.z - Math.cos(m.yaw) * back], yaw: m.yaw };
+      carState.shake = Math.max(carState.shake, 0.7);
+      gameAudio.impact(0.6);
+      useGame.getState().showNotice(`${PIT[biome].label} De vuelta al último checkpoint`, 1800);
+      return;
+    }
+    if (!stuck) stuckSince.current = 0;
+    else if (!stuckSince.current) stuckSince.current = now;
+  });
+  return null;
+}
+
+// ── Túnel ───────────────────────────────────────────────────────
+
+const TUNNEL: Record<Biome, { wall: string; roof: string }> = {
+  bosque: { wall: "#6f6a60", roof: "#4b463f" },
+  canon: { wall: "#a4553a", roof: "#7c3b26" },
+  montana: { wall: "#9aa3ad", roof: "#e9eef4" },
+};
+const TUNNEL_H = 7.5;
+
+function Tunnel({ segs, biome }: { segs: (HazardPose & { len: number })[]; biome: Biome }) {
+  const mats = useMemo(
+    () => ({
+      wall: new MeshStandardMaterial({ color: TUNNEL[biome].wall, roughness: 0.95, flatShading: true }),
+      roof: new MeshStandardMaterial({ color: TUNNEL[biome].roof, roughness: 0.9, flatShading: true }),
+      lamp: new MeshStandardMaterial({ color: "#fff2c4", emissive: new Color("#ffd36b"), emissiveIntensity: 2.2, toneMapped: false }),
+      stripe: new MeshStandardMaterial({ color: "#ffd23f", roughness: 0.6 }),
+    }),
+    [biome],
+  );
+  useEffect(() => () => Object.values(mats).forEach((m) => m.dispose()), [mats]);
+  const W = ARENA.road + 1.6;
+  const ends = [segs[0]!, segs[segs.length - 1]!];
+  return (
+    <RigidBody type="fixed" colliders={false} name="tunnel">
+      {segs.map((sg, i) => (
+        <group key={i} position={[sg.x, sg.y, sg.z]} rotation={[0, sg.yaw, 0]}>
+          {[-W, W].map((x) => (
+            <group key={x}>
+              <CuboidCollider args={[0.6, TUNNEL_H / 2, sg.len / 2]} position={[x, TUNNEL_H / 2, 0]} />
+              <mesh position={[x, TUNNEL_H / 2, 0]} material={mats.wall} castShadow receiveShadow>
+                <boxGeometry args={[1.2, TUNNEL_H + 0.4, sg.len]} />
+              </mesh>
+            </group>
+          ))}
+          <mesh position={[0, TUNNEL_H + 0.4, 0]} material={mats.roof} castShadow receiveShadow>
+            <boxGeometry args={[W * 2 + 1.2, 0.8, sg.len]} />
+          </mesh>
+          {i % 2 === 0 && (
+            <mesh position={[0, TUNNEL_H - 0.05, 0]} material={mats.lamp}>
+              <boxGeometry args={[0.5, 0.12, 2.2]} />
+            </mesh>
+          )}
+        </group>
+      ))}
+      {/* Bocas del túnel: marco más grueso con franja amarilla. */}
+      {ends.map((sg, i) => (
+        <group key={`b${i}`} position={[sg.x + Math.sin(sg.yaw) * (i ? sg.len / 2 : -sg.len / 2), sg.y, sg.z + Math.cos(sg.yaw) * (i ? sg.len / 2 : -sg.len / 2)]} rotation={[0, sg.yaw, 0]}>
+          <mesh position={[0, TUNNEL_H + 0.9, 0]} material={mats.wall} castShadow>
+            <boxGeometry args={[W * 2 + 3, 1.8, 1]} />
+          </mesh>
+          <mesh position={[0, TUNNEL_H + 0.9, i ? 0.52 : -0.52]} material={mats.stripe}>
+            <boxGeometry args={[W * 2, 0.35, 0.02]} />
+          </mesh>
+        </group>
+      ))}
+    </RigidBody>
+  );
+}
+
+// ── Lomitas ─────────────────────────────────────────────────────
+
+function Whoops({ list }: { list: HazardPose[] }) {
+  const mat = useMemo(() => new MeshStandardMaterial({ color: "#ffd23f", roughness: 0.6 }), []);
+  const dark = useMemo(() => new MeshStandardMaterial({ color: "#2c2a2e", roughness: 0.7 }), []);
+  useEffect(
+    () => () => {
+      mat.dispose();
+      dark.dispose();
+    },
+    [mat, dark],
+  );
+  const half = ARENA.road + 0.5;
+  return (
+    <RigidBody type="fixed" colliders={false} name="whoops">
+      {list.map((p, i) => {
+        const y = Math.max(arenaHeight(p.x, p.z), p.y) - WHOOPS.r + WHOOPS.rise;
+        return (
+          <group key={i} position={[p.x, y, p.z]} rotation={[0, p.yaw, Math.PI / 2]}>
+            <CylinderCollider args={[half, WHOOPS.r]} />
+            <mesh material={i % 2 ? dark : mat} castShadow receiveShadow>
+              <cylinderGeometry args={[WHOOPS.r, WHOOPS.r, half * 2, 12]} />
+            </mesh>
+          </group>
+        );
+      })}
+    </RigidBody>
+  );
+}
+
+// ── Reparación automática ───────────────────────────────────────
+
+function repairTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#0f5c3a";
+  g.fillRect(0, 0, 128, 128);
+  g.fillStyle = "#7dffb8";
+  g.fillRect(52, 24, 24, 80);
+  g.fillRect(24, 52, 80, 24);
+  const t = new CanvasTexture(c);
+  t.colorSpace = SRGBColorSpace;
+  t.wrapS = t.wrapT = RepeatWrapping;
+  t.repeat.set(3, 1);
+  return t;
+}
+
+const REPAIR_COOLDOWN = 4;
+
+function RepairZones({ list }: { list: HazardPose[] }) {
+  const tex = useMemo(() => repairTexture(), []);
+  const mat = useMemo(() => new MeshStandardMaterial({ map: tex, emissive: new Color("#3dff9a"), emissiveMap: tex, emissiveIntensity: 0.8, roughness: 0.4, polygonOffset: true, polygonOffsetFactor: -2 }), [tex]);
+  const post = useMemo(() => new MeshStandardMaterial({ color: "#22c38e", emissive: new Color("#22c38e"), emissiveIntensity: 0.5 }), []);
+  const geo = useMemo(() => new PlaneGeometry(ARENA.road * 2, 6).rotateX(-Math.PI / 2), []);
+  useEffect(
+    () => () => {
+      tex.dispose();
+      mat.dispose();
+      post.dispose();
+      geo.dispose();
+    },
+    [tex, mat, post, geo],
+  );
+  const last = useRef(-1e9);
+  useFrame((_, dt) => {
+    tex.offset.x += dt * 0.4;
+    const now = performance.now();
+    if (now - last.current < REPAIR_COOLDOWN * 1000 || carState.destroyed || carState.health >= 99) return;
+    const c = carState.position;
+    for (const r of list) {
+      const dx = c.x - r.x;
+      const dz = c.z - r.z;
+      const along = dx * Math.sin(r.yaw) + dz * Math.cos(r.yaw);
+      const side = dx * Math.cos(r.yaw) - dz * Math.sin(r.yaw);
+      if (Math.abs(along) > 3.5 || Math.abs(side) > ARENA.road + 1) continue;
+      carState.repairRequest = true;
+      useGame.getState().showNotice("🔧 ¡Reparación automática!", 1400);
+      last.current = now;
+      break;
+    }
+  });
+  const W = ARENA.road + 1.2;
+  return (
+    <>
+      {list.map((r, i) => {
+        const y = Math.max(arenaHeight(r.x, r.z), r.y - 0.05);
+        return (
+          <group key={i} position={[r.x, y, r.z]} rotation-y={r.yaw}>
+            <mesh geometry={geo} material={mat} position-y={0.1} receiveShadow />
+            {/* Arco verde de "pits" sobre el camino. */}
+            {[-W, W].map((x) => (
+              <mesh key={x} position={[x, 3, 0]} material={post} castShadow>
+                <boxGeometry args={[0.5, 6, 0.5]} />
+              </mesh>
+            ))}
+            <mesh position={[0, 6, 0]} material={post} castShadow>
+              <boxGeometry args={[W * 2 + 0.5, 0.6, 0.6]} />
+            </mesh>
+          </group>
+        );
+      })}
+    </>
+  );
+}
+
 export default function ArenaHazards({ trackId }: { trackId: ArenaTrackId }) {
   const biome = arenaTracks()[trackId].biome;
   const hz = useMemo(() => arenaHazards(trackId), [trackId]);
@@ -226,6 +575,15 @@ export default function ArenaHazards({ trackId }: { trackId: ArenaTrackId }) {
         <mesh key={i} geometry={g} material={mudMat} position={[hz.mud[i]!.x, 0, hz.mud[i]!.z]} receiveShadow />
       ))}
       <Boosts list={hz.boosts} />
+      {hz.megas.map((m, i) => (
+        <MegaJump key={i} m={m} biome={biome} />
+      ))}
+      <PitWatch megas={hz.megas} biome={biome} />
+      {hz.tunnels.map((t, i) => (
+        <Tunnel key={i} segs={t} biome={biome} />
+      ))}
+      <Whoops list={hz.whoops} />
+      <RepairZones list={hz.repairs} />
       <RigidBody type="fixed" colliders={false} name="rocks">
         {hz.rocks.map((r, i) => (
           <group key={i}>

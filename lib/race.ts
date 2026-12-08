@@ -666,3 +666,6 @@ function handle(e: MPEvent, local = false) {
 }
 
 if (typeof window !== "undefined") onMPEvent((e) => handle(e));
+
+/** ¿Carrera "solo empujones"? (sin vida: se ocultan la barra de estado, reparar y la vida ajena). */
+export const useNoHealth = () => useRace((s) => (s.stage === "loading" || s.stage === "countdown" || s.stage === "running") && s.config.damage === "off");

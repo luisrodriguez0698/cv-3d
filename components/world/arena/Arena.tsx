@@ -493,6 +493,8 @@ function CurveSigns({ tr }: { tr: ArenaTrack }) {
 // ── Agua de los vados ────────────────────────────────────────────
 
 const waterMat = new MeshStandardMaterial({ color: "#3fb6d8", roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.82 });
+/** Lagos de lodo: agua turbia color café (el fondo es barro). */
+const mudWaterMat = new MeshStandardMaterial({ color: "#9a7a45", emissive: "#3a2a12", roughness: 0.08, metalness: 0.35, transparent: true, opacity: 0.88 });
 const fordGeo = new CircleGeometry(1, 40).rotateX(-Math.PI / 2);
 
 // ── Componentes públicos ────────────────────────────────────────
@@ -519,7 +521,7 @@ export function ArenaVisuals({ trackId }: { trackId: ArenaTrackId }) {
       <StartArea tr={t} />
       <CurveSigns tr={t} />
       {t.fords.map((f, i) => (
-        <mesh key={i} geometry={fordGeo} material={waterMat} position={[f.position[0], f.level, f.position[1]]} scale={f.radius} />
+        <mesh key={i} geometry={fordGeo} material={f.mud ? mudWaterMat : waterMat} position={[f.position[0], f.level, f.position[1]]} scale={f.radius} />
       ))}
       <TiledInstances items={pines} geo={trunkGeo} mat={trunkMat} />
       <TiledInstances items={pines} geo={pineGeo} mat={pineMat} />

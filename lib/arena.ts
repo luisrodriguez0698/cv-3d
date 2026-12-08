@@ -42,8 +42,10 @@ export interface ArenaTrack {
   checkpoints: [number, number][];
   /** Saltos (índices del trazado donde está el borde de la rampa). */
   jumps: number[];
+  /** Centro (índice del trazado) de cada vado o lago: las mega rampas los evitan. */
+  waterIdx: number[];
   /** Vados con agua. */
-  fords: { position: [number, number]; radius: number; level: number }[];
+  fords: { position: [number, number]; radius: number; level: number; mud?: boolean }[];
 }
 
 // ── Utilidades ───────────────────────────────────────────────────
@@ -182,19 +184,24 @@ interface TrackDef {
   ctrl: [number, number][];
   /** Fracciones de la vuelta con salto. */
   jumps: number[];
-  /** Fracciones de la vuelta con vado de agua. */
+  /** Fracciones de la vuelta con vado de agua (río que cruza el camino). */
   fords: number[];
+  /** Lagos de lodo: vado más largo con el fondo de barro (frena mucho). */
+  lakes: number[];
+  /** Lomas en el camino: [fracción del centro, alto (m), largo (m)]. Rápido, en la cima se vuela. */
+  hills: [number, number, number][];
 }
 
 const DEFS: TrackDef[] = [
-  { id: "bosque", biome: "bosque", name: "Bosque de pinos", emoji: "🌲", desc: "Tierra entre pinos, lomas y un vado de agua", ctrl: loopCtrl(-330, 180, 250, 205, 11), jumps: [0.33, 0.71], fords: [0.52] },
-  { id: "canon", biome: "canon", name: "Cañón Rojo", emoji: "🏜️", desc: "Arena, mesetas y saltos largos", ctrl: loopCtrl(330, 180, 250, 205, 23, 15, 0.3), jumps: [0.2, 0.45, 0.8], fords: [] },
-  { id: "montana", biome: "montana", name: "Paso de montaña", emoji: "🏔️", desc: "Asfalto, curvas cerradas, rocas y nieve", ctrl: loopCtrl(0, -365, 320, 190, 37, 16, 0.28), jumps: [0.62], fords: [] },
+  { id: "bosque", biome: "bosque", name: "Bosque de pinos", emoji: "🌲", desc: "Tierra entre pinos, lomas, un río y un lago de lodo", ctrl: loopCtrl(-330, 180, 250, 205, 11), jumps: [0.33, 0.71], fords: [0.52], lakes: [0.425], hills: [[0.11, 7, 110], [0.81, 8, 120]] },
+  { id: "canon", biome: "canon", name: "Cañón Rojo", emoji: "🏜️", desc: "Arena, mesetas, un río y saltos largos", ctrl: loopCtrl(330, 180, 250, 205, 23, 15, 0.3), jumps: [0.2, 0.45, 0.8], fords: [0.585], lakes: [], hills: [[0.27, 8, 120], [0.865, 9, 120]] },
+  { id: "montana", biome: "montana", name: "Paso de montaña", emoji: "🏔️", desc: "Curvas cerradas, cuestas, arroyo helado y nieve", ctrl: loopCtrl(0, -365, 320, 190, 37, 16, 0.28), jumps: [0.62], fords: [0.14], lakes: [0.775], hills: [[0.3, 10, 130], [0.905, 9, 120]] },
 ];
 
 const JUMP_LEN = 20;
 const JUMP_H = 3.2;
 const FORD_LEN = 60;
+const LAKE_LEN = 80;
 
 /** Media móvil circular. */
 function smoothCircular(v: number[], win: number) {
@@ -218,6 +225,12 @@ function buildTrack(def: TrackDef): ArenaTrack {
   let h = local.map(([x, z]) => baseHeight(x, z));
   forced = prev;
   h = smoothCircular(smoothCircular(h, 14), 10);
+  // Lomas: subida y bajada suaves (coseno). A toda velocidad, en la cima el coche se despega.
+  for (const [f, hh, len] of def.hills) {
+    const c = Math.round(f * n);
+    const half = Math.round(len / 2 / 5);
+    for (let k = -half; k <= half; k++) h[(((c + k) % n) + n) % n]! += hh * 0.5 * (1 + Math.cos((k / half) * Math.PI));
+  }
   // Saltos: rampa que sube y corta de golpe (se vuela), con aterrizaje plano.
   const jumps = def.jumps.map((f) => Math.round(f * n) % n);
   const pathH = h.slice();
@@ -225,17 +238,18 @@ function buildTrack(def: TrackDef): ArenaTrack {
   for (const j of jumps) for (let k = 0; k <= steps; k++) pathH[(j - steps + k + n) % n]! += (k / steps) * JUMP_H;
   // Vados: el camino baja y queda bajo el agua unos centímetros.
   const fords: ArenaTrack["fords"] = [];
-  for (const f of def.fords) {
+  const waterIdx = [...def.fords, ...def.lakes].map((f) => Math.round(f * n) % n);
+  for (const [f, lake] of [...def.fords.map((f) => [f, false] as const), ...def.lakes.map((f) => [f, true] as const)]) {
     const c = Math.round(f * n) % n;
-    const level = h[c]! - 0.6;
-    const half = Math.round(FORD_LEN / 2 / 5);
+    const level = h[c]! - (lake ? 0.5 : 0.6);
+    const half = Math.round((lake ? LAKE_LEN : FORD_LEN) / 2 / 5);
     for (let k = -half - 6; k <= half + 6; k++) {
       const i = (c + k + n) % n;
       const w = 1 - smooth(half, half + 6, Math.abs(k));
       pathH[i] = lerp(pathH[i]!, level - 0.45, w);
     }
     const [x, z] = local[c]!;
-    fords.push({ position: [x + ARENA.center[0], z + ARENA.center[1]], radius: 34, level });
+    fords.push({ position: [x + ARENA.center[0], z + ARENA.center[1]], radius: lake ? 44 : 34, level, ...(lake ? { mud: true } : {}) });
   }
   const path = local.map(([x, z]) => [x + ARENA.center[0], z + ARENA.center[1]] as [number, number]);
   let length = 0;
@@ -248,11 +262,14 @@ function buildTrack(def: TrackDef): ArenaTrack {
   for (let k = 1; k <= CPS; k++) {
     let i = Math.round((k / (CPS + 1)) * n);
     // Que ningún checkpoint caiga encima de un salto o de un vado.
-    while (jumps.some((j) => (i - j + n) % n < steps + 3 || (j - i + n) % n < 4)) i = (i + 3) % n;
+    // (ni dentro de una mega rampa: se reaparecería en el foso).
+    const megas = HAZARD_LAYOUT[def.id].mega.map((f) => megaStart(local, pathH, jumps, waterIdx, f));
+    const busy = (i: number) => jumps.some((j) => (i - j + n) % n < steps + 3 || (j - i + n) % n < 4) || megas.some((m) => (i - m + n) % n < MEGA_SPAN_IDX || (m - i + n) % n < 8);
+    while (busy(i)) i = (i + 3) % n;
     checkpoints.push(path[i]!);
   }
   checkpoints.push(path[s0]!);
-  return { id: def.id, biome: def.biome, name: def.name, emoji: def.emoji, desc: def.desc, path, pathH, length, start: { position: path[s0]!, yaw }, checkpoints, jumps, fords };
+  return { id: def.id, biome: def.biome, name: def.name, emoji: def.emoji, desc: def.desc, path, pathH, length, start: { position: path[s0]!, yaw }, checkpoints, jumps, waterIdx, fords };
 }
 
 // ── Rejilla de alturas (perezosa, por bloques: solo se calcula la zona que se usa) ──
@@ -504,14 +521,63 @@ export interface ArenaHazards {
   mud: (HazardPose & { r: number })[];
   boosts: HazardPose[];
   rocks: (HazardPose & { s: number })[];
+  /** Mega rampas (tipo pista de juguete): rampa → foso → rampa de aterrizaje, en línea recta desde la pose. */
+  megas: (HazardPose & { yEnd: number })[];
+  /** Túneles: tramos cortos (uno por punto del trazado) con paredes y techo. */
+  tunnels: (HazardPose & { len: number })[][];
+  /** Lomitas atravesadas en el camino (hacen saltar el coche). */
+  whoops: HazardPose[];
+  /** Zonas de reparación automática. */
+  repairs: HazardPose[];
 }
 
-/** Fracciones de la vuelta (evitan la salida, los saltos y los vados). */
-const HAZARD_LAYOUT: Record<ArenaTrackId, { pendulums: number[]; mud: number[]; boosts: number[]; rocks: number[] }> = {
-  bosque: { pendulums: [0.15, 0.62], mud: [0.25, 0.44, 0.86], boosts: [0.08, 0.58, 0.92], rocks: [0.39, 0.79] },
-  canon: { pendulums: [0.32, 0.68], mud: [0.12, 0.55, 0.9], boosts: [0.05, 0.38, 0.73], rocks: [0.27, 0.61] },
-  montana: { pendulums: [0.2, 0.5, 0.8], mud: [0.35, 0.72], boosts: [0.1, 0.44, 0.92], rocks: [0.28, 0.57] },
+/** Fracciones de la vuelta (evitan la salida, los saltos, los vados y unas a otras). */
+const HAZARD_LAYOUT: Record<ArenaTrackId, { pendulums: number[]; mud: number[]; boosts: number[]; rocks: number[]; mega: number[]; tunnels: [number, number][]; whoops: number[]; repairs: number[] }> = {
+  bosque: { pendulums: [0.15, 0.575], mud: [0.25, 0.86], boosts: [0.08, 0.92], rocks: [0.365, 0.79], mega: [0.64], tunnels: [[0.17, 0.2]], whoops: [0.272], repairs: [0.745] },
+  canon: { pendulums: [0.32, 0.68], mud: [0.12, 0.9], boosts: [0.05, 0.38, 0.73], rocks: [0.27, 0.635], mega: [0.495], tunnels: [[0.138, 0.172]], whoops: [0.338], repairs: [0.705] },
+  montana: { pendulums: [0.2, 0.5, 0.845], mud: [0.35], boosts: [0.1, 0.44, 0.92], rocks: [0.28, 0.57], mega: [0.66], tunnels: [[0.38, 0.412]], whoops: [0.23], repairs: [0.522] },
 };
+/** Mega rampa: subida (largo, alto), foso y bajada de aterrizaje (largo, alto), en m. */
+export const MEGA = { rampLen: 13.5, rampH: 2.7, gap: 14, landLen: 15, landH: 2.4, width: 10, pitWidth: 30, boostBefore: 26 };
+/** Puntos del trazado (≈5 m) que ocupa una mega rampa entera. */
+const MEGA_SPAN_IDX = Math.ceil((MEGA.rampLen + MEGA.gap + MEGA.landLen) / 5) + 2;
+/** Busca la mejor salida para una mega rampa cerca de la fracción `f`: el tramo más recto y plano. */
+function megaStart(path: [number, number][], pathH: number[], jumps: number[], water: number[], f: number) {
+  const n = path.length;
+  const k = MEGA_SPAN_IDX;
+  const c = Math.round(f * n);
+  let best = c;
+  let bestCost = Infinity;
+  for (let i = c - 16; i <= c + 16; i++) {
+    const a = path[((i % n) + n) % n]!;
+    const b = path[(((i + k) % n) + n) % n]!;
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    // Desvío máximo del camino respecto a la recta a→b (flecha de la curva).
+    let dev = 0;
+    for (let j = 1; j < k; j++) {
+      const p = path[(((i + j) % n) + n) % n]!;
+      dev = Math.max(dev, Math.abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) / len);
+    }
+    const climb = Math.abs(pathH[(((i + k) % n) + n) % n]! - pathH[((i % n) + n) % n]!);
+    // Sin pisar los saltos de la pista (ni con el turbo de antes: ~6 puntos atrás).
+    const clash = jumps.some((j) => {
+      const d = (((j - i) % n) + n) % n;
+      return d < k + 6 || d > n - 8;
+    }) || water.some((w) => {
+      // Ni cerca del agua (los vados y lagos ocupan ±8..10 puntos con su transición).
+      const d = (((w - i) % n) + n) % n;
+      return d < k + 18 || d > n - 18;
+    });
+    const cost = dev + climb * 2 + Math.abs(i - c) * 0.05 + (clash ? 1000 : 0);
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = i;
+    }
+  }
+  return ((best % n) + n) % n;
+}
+/** Lomitas: cuántas, separación (m), radio y cuánto asoman. */
+export const WHOOPS = { count: 6, spacing: 4.2, r: 0.75, rise: 0.38 };
 /** Periodo de oscilación de los péndulos (s) y amplitud (rad). */
 export const PENDULUM_PERIOD = 3.4;
 export const PENDULUM_SWING = 1.15;
@@ -536,6 +602,7 @@ export function arenaHazards(id: ArenaTrackId): ArenaHazards {
     return { x: px + Math.cos(yaw) * side, z: pz - Math.sin(yaw) * side, y: tr.pathH[i]!, yaw };
   };
   const L = HAZARD_LAYOUT[id];
+  const ground = (x: number, z: number) => Math.max(arenaHeight(x, z), -1e3);
   const out: ArenaHazards = {
     pendulums: L.pendulums.map((f, k) => ({ ...pose(f), phase: k * 1.7 })),
     // Charcos algo corridos a un lado: se pueden esquivar en parte (si vas con cuidado).
@@ -546,7 +613,31 @@ export function arenaHazards(id: ArenaTrackId): ArenaHazards {
       { ...pose(f, k % 2 ? 3.6 : -3.6), s: 1.25 },
       { ...pose(f + 15 / tr.length, k % 2 ? -3.6 : 3.6), s: 1.1 },
     ]),
+    megas: L.mega.map((f) => {
+      // Alineada con la cuerda del tramo (no con la tangente): en una curva suave queda centrada.
+      const i = megaStart(tr.path, tr.pathH, tr.jumps, tr.waterIdx, f);
+      const [ax, az] = tr.path[i]!;
+      const [bx, bz] = tr.path[(i + MEGA_SPAN_IDX) % n]!;
+      const yaw = Math.atan2(bx - ax, bz - az);
+      const d = MEGA.rampLen + MEGA.gap + MEGA.landLen;
+      return { x: ax, z: az, y: tr.pathH[i]!, yaw, yEnd: ground(ax + Math.sin(yaw) * d, az + Math.cos(yaw) * d) };
+    }),
+    tunnels: L.tunnels.map(([a, b]) => {
+      const i0 = Math.round(a * n);
+      const i1 = Math.round(b * n);
+      const segs: (HazardPose & { len: number })[] = [];
+      for (let i = i0; i < i1; i++) {
+        const [ax, az] = tr.path[i % n]!;
+        const [bx, bz] = tr.path[(i + 1) % n]!;
+        segs.push({ x: (ax + bx) / 2, z: (az + bz) / 2, y: (tr.pathH[i % n]! + tr.pathH[(i + 1) % n]!) / 2, yaw: Math.atan2(bx - ax, bz - az), len: Math.hypot(bx - ax, bz - az) + 0.6 });
+      }
+      return segs;
+    }),
+    whoops: L.whoops.flatMap((f) => Array.from({ length: WHOOPS.count }, (_, k) => pose(f + (k * WHOOPS.spacing) / tr.length))),
+    repairs: L.repairs.map((f) => pose(f)),
   };
+  // Turbo antes de cada mega rampa: sin él no se llega al otro lado.
+  for (const m of out.megas) out.boosts.push({ x: m.x - Math.sin(m.yaw) * MEGA.boostBefore, z: m.z - Math.cos(m.yaw) * MEGA.boostBefore, y: m.y, yaw: m.yaw });
   hazardCache.set(id, out);
   return out;
 }
@@ -561,6 +652,12 @@ export function arenaMudAt(x: number, z: number): number {
   for (const p of arenaHazards(active).mud) {
     const d = Math.hypot(x - p.x, z - p.z) / p.r;
     if (d < 1) m = Math.max(m, 1 - smooth(0.55, 1, d));
+  }
+  // Lagos de lodo: el fondo es barro (algo menos que un charco: además ya frena el agua).
+  for (const f of arenaTracks()[active].fords) {
+    if (!f.mud) continue;
+    const d = Math.hypot(x - f.position[0], z - f.position[1]) / (f.radius * 0.85);
+    if (d < 1) m = Math.max(m, 0.7 * (1 - smooth(0.6, 1, d)));
   }
   return m;
 }

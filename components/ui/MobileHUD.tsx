@@ -20,6 +20,7 @@ import { cv } from "@/data/cv";
 import { MultiplayerButton, PlayerListButton } from "./Multiplayer";
 import { PlayButton } from "./GameMenu";
 import RepairButton from "./RepairButton";
+import { useNoHealth } from "@/lib/race";
 import { useMP } from "@/lib/multiplayer";
 
 const MENU_ID = "menu";
@@ -29,6 +30,7 @@ function MobileSpeedo() {
   const speed = useGame((s) => s.speedKmh);
   const gear = useGame((s) => s.gear);
   const health = useGame((s) => s.health);
+  const noHealth = useNoHealth();
   const color = health > 60 ? "#22c38e" : health > 25 ? "#ffb020" : "#ff4a4a";
   return (
     <div className="pointer-events-none flex flex-col items-center rounded-2xl bg-ink/55 px-4 pt-1 pb-2 text-cream backdrop-blur" aria-live="off">
@@ -38,7 +40,7 @@ function MobileSpeedo() {
         <span className="font-display text-[clamp(22px,7.5vh,40px)] leading-none font-bold tabular-nums">{speed}</span>
         <span className="text-[10px] font-bold text-cream/70">KM/H</span>
       </p>
-      <div className="mt-1 flex items-center gap-2">
+      <div className={`mt-1 flex items-center gap-2 ${noHealth ? "hidden" : ""}`}>
         <div className="h-1.5 w-[clamp(80px,22vh,130px)] overflow-hidden rounded-full bg-white/20" role="meter" aria-label="Estado del coche" aria-valuenow={health} aria-valuemin={0} aria-valuemax={100}>
           <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${health}%`, background: color }} />
         </div>

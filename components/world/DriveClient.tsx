@@ -40,6 +40,7 @@ import { wildlifeDebug } from "@/components/world/Wildlife";
 import { drivetrain } from "@/lib/drivetrain";
 import { trafficDebug } from "@/lib/traffic";
 import { joinRoom, leaveRoom, normalizeCode, remote, useMP } from "@/lib/multiplayer";
+import { arenaHazards } from "@/lib/arena";
 
 // El mundo 3D solo existe en el navegador (WebGL + WASM): sin SSR.
 const Experience = dynamic(() => import("./Experience"), { ssr: false });
@@ -85,7 +86,7 @@ export default function DriveClient() {
     }
     // Herramientas de prueba: /drive?debug expone el estado en window.__cv.
     if (new URLSearchParams(window.location.search).has("debug")) {
-      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug, mp: useMP, remote, remoteMotion, race: useRace, leaveRace, raceClock, tracks: TRACKS, voice: useVoice, voicePeers };
+      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug, mp: useMP, remote, remoteMotion, race: useRace, leaveRace, raceClock, tracks: TRACKS, voice: useVoice, voicePeers, hazards: arenaHazards };
     }
   }, []);
 

@@ -22,7 +22,7 @@ import { emitParticles } from "../fx/Particles";
 import { explode } from "../fx/explode";
 import { externalHit } from "@/lib/fxState";
 import { remoteByHandle, resolveContact } from "@/lib/carHits";
-import { arenaMudAt } from "@/lib/arena";
+import { ARENA, arenaMudAt, arenaRoadDistance } from "@/lib/arena";
 import { cameraControl, recenterCamera } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
 import { engineReady } from "@/lib/vehicle";
@@ -97,6 +97,9 @@ const DAMAGE = {
  * Van por encima de la base de la carrocería: así las llantas quedan metidas en las salpicaderas
  * (con la suspensión cargada, el centro de la rueda queda ~0.15 m por debajo de la base).
  */
+/** Fuera del camino (mundo de carreras): velocidad tope (m/s, ≈36 km/h) y qué tan rápido frena hasta ella (s). */
+const OFFROAD_MAX = 10;
+const OFFROAD_TAU = 0.45;
 /** Protección al reaparecer: sin choques con otros jugadores durante este tiempo (ms). */
 const SPAWN_GHOST_MS = 3000;
 const WHEEL_Y = 0.28;
@@ -660,6 +663,23 @@ export default function Car() {
       if (hv > 0.05) {
         const f = (mud * (TUNING.mudDrag + 60 * hv) * dt) / hv;
         b.applyImpulse({ x: -v.x * f, y: 0, z: -v.z * f }, true);
+      }
+    }
+
+    // Mundo de carreras: fuera del camino se avanza mucho más lento (obliga a ir por la pista).
+    // Empieza un poco después del borde y llega a tope en 3 m; arriba de OFFROAD_MAX frena con fuerza.
+    {
+      const t = b.translation();
+      const off = carState.grounded && useWorldMode.getState().arena ? Math.max(0, Math.min(1, (arenaRoadDistance(t.x, t.z) - ARENA.road - 1) / 3)) : 0;
+      carState.offroad = off;
+      if (off > 0) {
+        const v = b.linvel();
+        const hv = Math.hypot(v.x, v.z);
+        const cap = OFFROAD_MAX + (1 - off) * 14;
+        if (hv > cap) {
+          const k = (1 - Math.exp(-dt / OFFROAD_TAU)) * ((hv - cap) / hv) * b.mass();
+          b.applyImpulse({ x: -v.x * k, y: 0, z: -v.z * k }, true);
+        }
       }
     }
 

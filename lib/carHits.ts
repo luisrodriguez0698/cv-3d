@@ -26,6 +26,7 @@ export const remoteByHandle = new Map<number, string>();
 
 /** Rebote: 0 = se quedan pegados, 1 = rebote perfecto. Alto, como carritos chocones. */
 const RESTITUTION = 0.75;
+const BUMPER_RESTITUTION = 0.95;
 /** Mismo criterio que los choques contra muros: por debajo de este cambio de velocidad no hay daño. */
 const DAMAGE_FROM = 5;
 const DAMAGE_PER_MS = 2.2;
@@ -94,7 +95,9 @@ export function resolveContact(id: string, myMass: number): { dvx: number; dvz: 
   if (vn > -0.3) return null;
   lastHit.set(id, now);
   // Impulso de un choque entre dos masas: el más pesado y el más lento se llevan menos.
-  const j = (-(1 + RESTITUTION) * vn) / (1 / myMass + 1 / o.mass);
+  // "Solo empujones" (sin vida): rebote de carritos chocones, más fuerte.
+  const e = carState.noDamage ? BUMPER_RESTITUTION : RESTITUTION;
+  const j = (-(1 + e) * vn) / (1 / myMass + 1 / o.mass);
   const mine = j / myMass;
   const theirs = j / o.mass;
   // Giro: el impulso aplicado lejos del centro hace girar (golpe en la esquina = trompo).

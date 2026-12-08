@@ -1,6 +1,7 @@
 "use client";
 
 import RepairButton from "./RepairButton";
+import { useNoHealth } from "@/lib/race";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { setHelp, useHelpPanel } from "@/lib/helpPanel";
@@ -79,6 +80,8 @@ function Speedometer() {
 
 function HealthBar() {
   const health = useGame((s) => s.health);
+  const noHealth = useNoHealth();
+  if (noHealth) return null;
   const color = health > 60 ? "#22c38e" : health > 25 ? "#ffb020" : "#ff4a4a";
   return (
     <div className="pointer-events-auto flex items-center gap-2 rounded-2xl bg-white/90 px-3 py-2 text-ink shadow-lg backdrop-blur">

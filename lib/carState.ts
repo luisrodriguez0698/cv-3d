@@ -57,6 +57,8 @@ export const carState = {
   glassBroken: 0,
   /** Lodo bajo las ruedas (0..1): poco agarre y mucha resistencia. */
   mud: 0,
+  /** Fuera del camino en el mundo de carreras (0..1): frena el coche. */
+  offroad: 0,
   /** Carreras: dónde reaparecer (último checkpoint) y en cuánto tiempo tras destruirse (s). */
   respawnPoint: null as null | { position: [number, number, number]; yaw: number },
   respawnDelay: null as null | number,

@@ -12,7 +12,7 @@ import { drivetrain } from "@/lib/drivetrain";
 import { carState } from "@/lib/carState";
 import { remote, sendState, useMP, type RemotePlayer } from "@/lib/multiplayer";
 import { useGame } from "@/store/useGame";
-import { raceClock, useRace } from "@/lib/race";
+import { raceClock, useNoHealth, useRace } from "@/lib/race";
 import { VEHICLES, decodeCar } from "@/lib/garage";
 import { useSettings } from "@/lib/settings";
 import { remoteByHandle, remoteKick, remoteMotion } from "@/lib/carHits";
@@ -118,7 +118,12 @@ function nameTexture(name: string, color: string, health: number) {
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(name, x + 36, 33, w - 44);
-  // Barra de vida bajo el nombre (verde → ámbar → rojo), como en los juegos.
+  // Barra de vida bajo el nombre (verde → ámbar → rojo), como en los juegos (no en "solo empujones": vida < 0).
+  if (health < 0) {
+    const tex = new CanvasTexture(c);
+    tex.colorSpace = SRGBColorSpace;
+    return tex;
+  }
   const bw = 150;
   const bx = (256 - bw) / 2;
   ctx.fillStyle = "rgba(26,22,36,0.78)";
@@ -191,6 +196,7 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
   const sound = useRef<RemoteCarSound | null>(null);
   /** Vida mostrada (en pasos de 5 %: la etiqueta se redibuja solo al cambiar de paso). */
   const [healthStep, setHealthStep] = useState(100);
+  const noHealth = useNoHealth();
   const smokeAcc = useRef(0);
   useEffect(
     () => () => {
@@ -424,7 +430,7 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
           </group>
         ))}
       </group>
-      <NameTag ref={tag} name={player.name} color={player.color} health={healthStep} />
+      <NameTag ref={tag} name={player.name} color={player.color} health={noHealth ? -1 : healthStep} />
     </RigidBody>
   );
 }
