@@ -44,6 +44,11 @@ export interface ArenaTrack {
   jumps: number[];
   /** Centro (índice del trazado) de cada vado o lago: las mega rampas los evitan. */
   waterIdx: number[];
+  /**
+   * Cruce en puente (circuitos en 8): `over` = índice del trazado sobre el puente, `under` = el que
+   * pasa por debajo; `deck` = medio largo del tablero en puntos del trazado (≈5 m).
+   */
+  bridge: { over: number; under: number; deck: number } | null;
   /** Vados con agua. */
   fords: { position: [number, number]; radius: number; level: number; mud?: boolean }[];
 }
@@ -166,13 +171,33 @@ function closedSpline(ctrl: [number, number][], step = 5): [number, number][] {
   return out;
 }
 
-/** Vuelta irregular alrededor de un centro (puntos de control). */
-function loopCtrl(cx: number, cz: number, rx: number, rz: number, seed: number, count = 14, wobble = 0.26): [number, number][] {
-  return Array.from({ length: count }, (_, i) => {
-    const a = (i / count) * Math.PI * 2;
-    const r = 1 + (hash(i * 3.1 + seed, seed * 1.7) - 0.5) * 2 * wobble;
-    return [cx + Math.cos(a) * rx * r, cz + Math.sin(a) * rz * r];
+/**
+ * Circuito en 8 (dos lazos que se cruzan en el centro; uno pasa por un puente). Plantilla en metros,
+ * empieza abajo del lazo derecho; `sx`/`sz` escalan, `rot` gira (rad) y `left` encoge el lazo izquierdo.
+ */
+function fig8(cx: number, cz: number, sx: number, sz: number, rot = 0, left = 1): [number, number][] {
+  const T: [number, number][] = [
+    [200, -150], [100, -110], [0, 0], [-100, 110], [-200, 150], [-300, 110], [-340, 10], [-320, -90],
+    [-230, -150], [-110, -110], [0, 0], [110, 110], [230, 150], [320, 90], [340, -10], [300, -110],
+  ];
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  return T.map(([x, z]) => {
+    const k = x < 0 ? left : 1;
+    const X = x * sx * k;
+    const Z = z * sz * k;
+    return [cx + X * c - Z * s, cz + X * s + Z * c];
   });
+}
+
+/** Serpentina de montaña: recta larga abajo y regreso en zigzag con horquillas cerradas. */
+function switchbacks(cx: number, cz: number, sc: number): [number, number][] {
+  const T: [number, number][] = [
+    [-300, -150], [0, -165], [300, -150], [345, -40], [320, 110], [240, 160], [165, 105], [150, -10],
+    [100, -60], [40, -15], [25, 100], [-40, 160], [-115, 110], [-130, -5], [-180, -60], [-240, -20],
+    [-260, 100], [-320, 150], [-370, 60], [-350, -90],
+  ];
+  return T.map(([x, z]) => [cx + x * sc, cz + z * sc]);
 }
 
 interface TrackDef {
@@ -184,6 +209,8 @@ interface TrackDef {
   ctrl: [number, number][];
   /** Fracciones de la vuelta con salto. */
   jumps: number[];
+  /** Dónde arranca la vuelta (fracción del trazado de la plantilla): la salida, en una recta. */
+  startAt: number;
   /** Fracciones de la vuelta con vado de agua (río que cruza el camino). */
   fords: number[];
   /** Lagos de lodo: vado más largo con el fondo de barro (frena mucho). */
@@ -193,14 +220,16 @@ interface TrackDef {
 }
 
 const DEFS: TrackDef[] = [
-  { id: "bosque", biome: "bosque", name: "Bosque de pinos", emoji: "🌲", desc: "Tierra entre pinos, lomas, un río y un lago de lodo", ctrl: loopCtrl(-330, 180, 250, 205, 11), jumps: [0.33, 0.71], fords: [0.52], lakes: [0.425], hills: [[0.11, 7, 110], [0.81, 8, 120]] },
-  { id: "canon", biome: "canon", name: "Cañón Rojo", emoji: "🏜️", desc: "Arena, mesetas, un río y saltos largos", ctrl: loopCtrl(330, 180, 250, 205, 23, 15, 0.3), jumps: [0.2, 0.45, 0.8], fords: [0.585], lakes: [], hills: [[0.27, 8, 120], [0.865, 9, 120]] },
-  { id: "montana", biome: "montana", name: "Paso de montaña", emoji: "🏔️", desc: "Curvas cerradas, cuestas, arroyo helado y nieve", ctrl: loopCtrl(0, -365, 320, 190, 37, 16, 0.28), jumps: [0.62], fords: [0.14], lakes: [0.775], hills: [[0.3, 10, 130], [0.905, 9, 120]] },
+  { id: "bosque", biome: "bosque", name: "Bosque de pinos", emoji: "🌲", desc: "Circuito en 8 con puente, entre pinos, río y lago de lodo", ctrl: fig8(-330, 180, 0.8, 0.95), startAt: 0.065, jumps: [0.294, 0.906], fords: [0.424], lakes: [0.848], hills: [[0.2, 7, 110], [0.668, 8, 110]] },
+  { id: "canon", biome: "canon", name: "Cañón Rojo", emoji: "🏜️", desc: "Ocho con puente entre mesetas, río y saltos largos", ctrl: fig8(330, 180, 0.78, 0.85, Math.PI / 2, 0.82), startAt: 0.07, jumps: [0.194, 0.405], fords: [0.651], lakes: [], hills: [[0.277, 8, 110], [0.928, 9, 100]] },
+  { id: "montana", biome: "montana", name: "Paso de montaña", emoji: "🏔️", desc: "Serpentina de horquillas, cuestas, arroyo helado y nieve", ctrl: switchbacks(0, -365, 0.8), startAt: 0.02, jumps: [0.16, 0.657], fords: [0.263], lakes: [0.768], hills: [[0.34, 10, 120], [0.909, 9, 110]] },
 ];
 
 const JUMP_LEN = 20;
 const JUMP_H = 3.2;
 const FORD_LEN = 60;
+/** Puente del cruce: altura libre sobre el camino de abajo (m), medio tablero y medio largo con rampas (puntos ≈5 m). */
+export const BRIDGE = { clear: 7.5, deck: 6, ramp: 22 };
 const LAKE_LEN = 80;
 
 /** Media móvil circular. */
@@ -217,8 +246,11 @@ function smoothCircular(v: number[], win: number) {
 }
 
 function buildTrack(def: TrackDef): ArenaTrack {
-  const local = closedSpline(def.ctrl, 5);
-  const n = local.length;
+  const raw = closedSpline(def.ctrl, 5);
+  const n = raw.length;
+  // La vuelta empieza donde diga `startAt` (en una recta, lejos del cruce).
+  const s0shift = Math.round(def.startAt * n);
+  const local = raw.map((_, i) => raw[(i + s0shift) % n]!);
   // Altura del camino: el terreno suavizado (sin baches) y sin pendientes imposibles.
   const prev = forced;
   forced = def.biome; // la altura del camino sale del relieve de SU mundo
@@ -230,6 +262,32 @@ function buildTrack(def: TrackDef): ArenaTrack {
     const c = Math.round(f * n);
     const half = Math.round(len / 2 / 5);
     for (let k = -half; k <= half; k++) h[(((c + k) % n) + n) % n]! += hh * 0.5 * (1 + Math.cos((k / half) * Math.PI));
+  }
+  // Cruce (circuito en 8): el segundo paso va por un puente; sube y baja con rampas suaves.
+  let bridge: ArenaTrack["bridge"] = null;
+  {
+    let best = Infinity;
+    let bi = -1;
+    let bj = -1;
+    for (let i = 0; i < n; i++)
+      for (let j = i + 40; j < n; j++) {
+        if (n - (j - i) < 40) continue;
+        const d = Math.hypot(local[i]![0] - local[j]![0], local[i]![1] - local[j]![1]);
+        if (d < best) {
+          best = d;
+          bi = i;
+          bj = j;
+        }
+      }
+    if (best < 6) {
+      const lift = h[bi]! + BRIDGE.clear - h[bj]!;
+      for (let k = -BRIDGE.ramp; k <= BRIDGE.ramp; k++) {
+        const a = Math.abs(k);
+        const w = a <= BRIDGE.deck ? 1 : 0.5 * (1 + Math.cos((Math.PI * (a - BRIDGE.deck)) / (BRIDGE.ramp - BRIDGE.deck)));
+        h[(((bj + k) % n) + n) % n]! += lift * w;
+      }
+      bridge = { over: bj, under: bi, deck: BRIDGE.deck };
+    }
   }
   // Saltos: rampa que sube y corta de golpe (se vuela), con aterrizaje plano.
   const jumps = def.jumps.map((f) => Math.round(f * n) % n);
@@ -259,17 +317,37 @@ function buildTrack(def: TrackDef): ArenaTrack {
   const yaw = Math.atan2(path[(s0 + 2) % n]![0] - path[s0]![0], path[(s0 + 2) % n]![1] - path[s0]![1]);
   const CPS = 9;
   const checkpoints: [number, number][] = [];
-  for (let k = 1; k <= CPS; k++) {
-    let i = Math.round((k / (CPS + 1)) * n);
-    // Que ningún checkpoint caiga encima de un salto o de un vado.
-    // (ni dentro de una mega rampa: se reaparecería en el foso).
-    const megas = HAZARD_LAYOUT[def.id].mega.map((f) => megaStart(local, pathH, jumps, waterIdx, f));
-    const busy = (i: number) => jumps.some((j) => (i - j + n) % n < steps + 3 || (j - i + n) % n < 4) || megas.some((m) => (i - m + n) % n < MEGA_SPAN_IDX || (m - i + n) % n < 8);
-    while (busy(i)) i = (i + 3) % n;
-    checkpoints.push(path[i]!);
+  {
+    // Que ningún checkpoint caiga encima de un salto, de un vado, del puente (se reaparecería abajo)
+    // ni de una mega rampa (se reaparecería en el foso). Se reparten entre los puntos libres, en orden.
+    const near = (i: number, c: number, r: number) => Math.min((((i - c) % n) + n) % n, (((c - i) % n) + n) % n) <= r;
+    const onBridge = (i: number) => !!bridge && (near(i, bridge.over, BRIDGE.ramp + 2) || near(i, bridge.under, 10));
+    const avoid = bridge ? [...waterIdx, bridge.over, bridge.under] : waterIdx;
+    const megas = HAZARD_LAYOUT[def.id].mega.map((f) => megaStart(local, pathH, jumps, avoid, f));
+    const busy = (i: number) =>
+      onBridge(i) ||
+      jumps.some((j) => (i - j + n) % n < steps + 3 || (j - i + n) % n < 4) ||
+      megas.some((m) => (i - m + n) % n < MEGA_SPAN_IDX || (m - i + n) % n < 8) ||
+      i < 8 ||
+      i > n - 4;
+    let prev = 0;
+    for (let k = 1; k <= CPS; k++) {
+      const want = Math.round((k / (CPS + 1)) * n);
+      let best = -1;
+      for (let d = 0; d < n && best < 0; d++)
+        for (const c of [want + d, want - d]) {
+          if (c > prev + 6 && c < n - 4 && !busy(c)) {
+            best = c;
+            break;
+          }
+        }
+      if (best < 0) continue;
+      prev = best;
+      checkpoints.push(path[best]!);
+    }
   }
   checkpoints.push(path[s0]!);
-  return { id: def.id, biome: def.biome, name: def.name, emoji: def.emoji, desc: def.desc, path, pathH, length, start: { position: path[s0]!, yaw }, checkpoints, jumps, waterIdx, fords };
+  return { id: def.id, biome: def.biome, name: def.name, emoji: def.emoji, desc: def.desc, path, pathH, length, start: { position: path[s0]!, yaw }, checkpoints, jumps, waterIdx, bridge, fords };
 }
 
 // ── Rejilla de alturas (perezosa, por bloques: solo se calcula la zona que se usa) ──
@@ -331,8 +409,11 @@ function ensureSegments() {
       const az = tr.path[i]![1] - cz;
       const bx = tr.path[(i + 1) % n]![0] - cx;
       const bz = tr.path[(i + 1) % n]![1] - cz;
-      const k = data.length / 6;
-      data.push(ax, az, bx, bz, tr.pathH[i]!, tr.pathH[(i + 1) % n]!);
+      const k = data.length / 7;
+      // Tablero del puente: cuenta como camino (distancia) pero no talla el terreno de abajo.
+      const b = tr.bridge;
+      const onDeck = b ? Math.min((((i - b.over) % n) + n) % n, (((b.over - i) % n) + n) % n) <= b.deck : false;
+      data.push(ax, az, bx, bz, tr.pathH[i]!, tr.pathH[(i + 1) % n]!, onDeck ? 1 : 0);
       for (let q = bucketOf(Math.min(az, bz) - REACH); q <= bucketOf(Math.max(az, bz) + REACH); q++)
         for (let p = bucketOf(Math.min(ax, bx) - REACH); p <= bucketOf(Math.max(ax, bx) + REACH); p++) lists[q * NBK + p]!.push(k);
     }
@@ -348,17 +429,26 @@ function evalPoint(lx: number, lz: number) {
   let h = baseHeight(lx, lz);
   // Distancia al camino más cercano (solo tramos de la cubeta).
   let d = 1e9;
+  let dDeck = 1e9;
+  let rhDeck = 0;
   let rh = 0;
   const list = buckets![bucketOf(lz) * NBK + bucketOf(lx)]!;
   const sg = segs!;
   for (let i = 0; i < list.length; i++) {
-    const o = list[i]! * 6;
+    const o = list[i]! * 7;
     const ax = sg[o]!, az = sg[o + 1]!;
     const dx = sg[o + 2]! - ax;
     const dz = sg[o + 3]! - az;
     const len2 = dx * dx + dz * dz || 1;
     const s = Math.max(0, Math.min(1, ((lx - ax) * dx + (lz - az) * dz) / len2));
     const dd = Math.hypot(lx - (ax + dx * s), lz - (az + dz * s));
+    if (sg[o + 6]) {
+      if (dd < dDeck) {
+        dDeck = dd;
+        rhDeck = sg[o + 4]! + (sg[o + 5]! - sg[o + 4]!) * s;
+      }
+      continue;
+    }
     if (dd < d) {
       d = dd;
       rh = sg[o + 4]! + (sg[o + 5]! - sg[o + 4]!) * s;
@@ -376,8 +466,10 @@ function evalPoint(lx: number, lz: number) {
     const fd = Math.hypot(lx - f.x, lz - f.z);
     if (fd <= f.r && d > FLAT) h = Math.min(h, f.level - 1.4 * (1 - (fd / f.r) ** 2));
   }
+  // Bajo el tablero del puente el terreno no puede asomar (las bermas de las rampas lo atravesaban).
+  if (dDeck < d && dDeck <= ARENA.road + 2) h = Math.min(h, rhDeck - 1.4);
   _pt.h = h;
-  _pt.d = d;
+  _pt.d = Math.min(d, dDeck);
   return _pt;
 }
 
@@ -533,9 +625,9 @@ export interface ArenaHazards {
 
 /** Fracciones de la vuelta (evitan la salida, los saltos, los vados y unas a otras). */
 const HAZARD_LAYOUT: Record<ArenaTrackId, { pendulums: number[]; mud: number[]; boosts: number[]; rocks: number[]; mega: number[]; tunnels: [number, number][]; whoops: number[]; repairs: number[] }> = {
-  bosque: { pendulums: [0.15, 0.575], mud: [0.25, 0.86], boosts: [0.08, 0.92], rocks: [0.365, 0.79], mega: [0.64], tunnels: [[0.17, 0.2]], whoops: [0.272], repairs: [0.745] },
-  canon: { pendulums: [0.32, 0.68], mud: [0.12, 0.9], boosts: [0.05, 0.38, 0.73], rocks: [0.27, 0.635], mega: [0.495], tunnels: [[0.138, 0.172]], whoops: [0.338], repairs: [0.705] },
-  montana: { pendulums: [0.2, 0.5, 0.845], mud: [0.35], boosts: [0.1, 0.44, 0.92], rocks: [0.28, 0.57], mega: [0.66], tunnels: [[0.38, 0.412]], whoops: [0.23], repairs: [0.522] },
+  bosque: { pendulums: [0.118, 0.706], mud: [0.253, 0.93], boosts: [0.03, 0.489], rocks: [0.318, 0.948], mega: [0.75], tunnels: [[0.341, 0.371]], whoops: [0.465], repairs: [0.19] },
+  canon: { pendulums: [0.222, 0.859], mud: [0.29, 0.37], boosts: [0.035, 0.43], rocks: [0.353, 0.9], mega: [0.787], tunnels: [[0.125, 0.156]], whoops: [0.325], repairs: [0.886] },
+  montana: { pendulums: [0.187, 0.535, 0.828], mud: [0.5, 0.95], boosts: [0.025, 0.859], rocks: [0.424, 0.677], mega: [0.1], tunnels: [[0.44, 0.465]], whoops: [0.384], repairs: [0.56] },
 };
 /** Mega rampa: subida (largo, alto), foso y bajada de aterrizaje (largo, alto), en m. */
 export const MEGA = { rampLen: 13.5, rampH: 2.7, gap: 14, landLen: 15, landH: 2.4, width: 10, pitWidth: 30, boostBefore: 26 };
@@ -615,7 +707,7 @@ export function arenaHazards(id: ArenaTrackId): ArenaHazards {
     ]),
     megas: L.mega.map((f) => {
       // Alineada con la cuerda del tramo (no con la tangente): en una curva suave queda centrada.
-      const i = megaStart(tr.path, tr.pathH, tr.jumps, tr.waterIdx, f);
+      const i = megaStart(tr.path, tr.pathH, tr.jumps, tr.bridge ? [...tr.waterIdx, tr.bridge.over, tr.bridge.under] : tr.waterIdx, f);
       const [ax, az] = tr.path[i]!;
       const [bx, bz] = tr.path[(i + MEGA_SPAN_IDX) % n]!;
       const yaw = Math.atan2(bx - ax, bz - az);

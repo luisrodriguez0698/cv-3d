@@ -2,9 +2,9 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { CuboidCollider, CylinderCollider, RigidBody, type RapierRigidBody } from "@react-three/rapier";
+import { CapsuleCollider, CuboidCollider, CylinderCollider, RigidBody, type RapierRigidBody } from "@react-three/rapier";
 import { BufferAttribute, CanvasTexture, CircleGeometry, Color, DodecahedronGeometry, MeshStandardMaterial, PlaneGeometry, Quaternion, RepeatWrapping, SRGBColorSpace, Vector3 } from "three";
-import { ARENA, MEGA, PENDULUM_ARM, PENDULUM_PIVOT, WHOOPS, arenaHazards, arenaHeight, arenaTracks, pendulumAngle, type ArenaTrackId, type Biome, type HazardPose } from "@/lib/arena";
+import { ARENA, BRIDGE, MEGA, PENDULUM_ARM, PENDULUM_PIVOT, WHOOPS, arenaHazards, arenaHeight, arenaTracks, pendulumAngle, type ArenaTrack, type ArenaTrackId, type Biome, type HazardPose } from "@/lib/arena";
 import { carState } from "@/lib/carState";
 import { raceClock, useRace } from "@/lib/race";
 import { gameAudio } from "@/lib/audio";
@@ -552,6 +552,87 @@ function RepairZones({ list }: { list: HazardPose[] }) {
   );
 }
 
+// ── Puente del cruce (circuitos en 8) ──────────────────────────
+
+/** Tablero naranja tipo pista de juguete con rieles azules y pilares, sobre el camino de abajo. */
+/** Índices a cada lado del centro del puente con barandal (tablero + parte alta de las rampas). */
+const RAIL_IDX = 15;
+
+function Bridge({ tr }: { tr: ArenaTrack }) {
+  const b = tr.bridge!;
+  const n = tr.path.length;
+  const mats = useMemo(
+    () => ({
+      deck: new MeshStandardMaterial({ color: TOY_ORANGE, roughness: 0.4 }),
+      rail: new MeshStandardMaterial({ color: TOY_BLUE, roughness: 0.4 }),
+      pillar: new MeshStandardMaterial({ color: "#e9e4da", roughness: 0.8 }),
+    }),
+    [],
+  );
+  useEffect(() => () => Object.values(mats).forEach((m) => m.dispose()), [mats]);
+  const W = ARENA.road + 0.8;
+  const segs = useMemo(() => {
+    const out: { x: number; y: number; z: number; yaw: number; pitch: number; len: number; k: number; deck: boolean }[] = [];
+    // Barandales también en la parte alta de las rampas (el terraplén cae a los lados).
+    for (let k = -RAIL_IDX; k < RAIL_IDX; k++) {
+      const i = (((b.over + k) % n) + n) % n;
+      const j = (i + 1) % n;
+      const [ax, az] = tr.path[i]!;
+      const [bx, bz] = tr.path[j]!;
+      const len = Math.hypot(bx - ax, bz - az);
+      const ha = tr.pathH[i]!;
+      const hb = tr.pathH[j]!;
+      out.push({ x: (ax + bx) / 2, y: (ha + hb) / 2, z: (az + bz) / 2, yaw: Math.atan2(bx - ax, bz - az), pitch: Math.atan2(hb - ha, len), len: len + 0.4, k, deck: k >= -BRIDGE.deck - 1 && k <= BRIDGE.deck + 1 });
+    }
+    return out;
+  }, [tr, b, n]);
+  return (
+    <RigidBody type="fixed" colliders={false} name="bridge">
+      {segs.map((sg) => (
+        <group key={sg.k} position={[sg.x, sg.y, sg.z]} rotation={[0, sg.yaw, 0]}>
+          <group rotation={[-sg.pitch, 0, 0]}>
+            {/* Tablero: la cara de arriba queda a la altura del camino. */}
+            {sg.deck && (
+              <>
+                <CuboidCollider args={[W, 0.5, sg.len / 2]} position={[0, -0.5, 0]} friction={1.1} />
+                <mesh position={[0, -0.6, 0]} material={mats.deck} castShadow receiveShadow>
+                  <boxGeometry args={[W * 2, 1.1, sg.len]} />
+                </mesh>
+              </>
+            )}
+            {[-1, 1].map((sd) => {
+              // Los extremos del barandal empiezan como bordillo bajo y suben (no hay "poste" contra el que clavarse).
+              const hr = 1.4 * Math.max(0.3, Math.min(1, (RAIL_IDX - Math.abs(sg.k + 0.5)) / 4));
+              return (
+                <group key={sd}>
+                  {/* Colisión en cápsula: extremos redondos, así las juntas entre tramos no enganchan al coche. */}
+                  <CapsuleCollider args={[sg.len / 2, 0.5]} position={[sd * (W + 0.3), Math.max(0.3, hr - 0.7), 0]} rotation={[Math.PI / 2, 0, 0]} />
+                  <mesh position={[sd * (W + 0.3), hr / 2 - 0.2, 0]} material={mats.rail} castShadow>
+                    <boxGeometry args={[0.6, hr, sg.len]} />
+                  </mesh>
+                </group>
+              );
+            })}
+          </group>
+          {/* Pilares en los extremos del tablero (lejos del camino de abajo). */}
+          {sg.deck &&
+            Math.abs(sg.k) >= BRIDGE.deck - 2 &&
+            sg.k % 2 === 0 &&
+            [-1, 1].map((sd) => {
+              const ground = arenaHeight(sg.x + Math.cos(sg.yaw) * sd * (W - 1), sg.z - Math.sin(sg.yaw) * sd * (W - 1));
+              const h = Math.max(0.5, sg.y - 1.1 - ground + 0.5);
+              return (
+                <mesh key={sd} position={[sd * (W - 1), -1.1 - h / 2, 0]} material={mats.pillar} castShadow>
+                  <boxGeometry args={[1.2, h, 1.2]} />
+                </mesh>
+              );
+            })}
+        </group>
+      ))}
+    </RigidBody>
+  );
+}
+
 export default function ArenaHazards({ trackId }: { trackId: ArenaTrackId }) {
   const biome = arenaTracks()[trackId].biome;
   const hz = useMemo(() => arenaHazards(trackId), [trackId]);
@@ -584,6 +665,7 @@ export default function ArenaHazards({ trackId }: { trackId: ArenaTrackId }) {
       ))}
       <Whoops list={hz.whoops} />
       <RepairZones list={hz.repairs} />
+      {arenaTracks()[trackId].bridge && <Bridge tr={arenaTracks()[trackId]} />}
       <RigidBody type="fixed" colliders={false} name="rocks">
         {hz.rocks.map((r, i) => (
           <group key={i}>
