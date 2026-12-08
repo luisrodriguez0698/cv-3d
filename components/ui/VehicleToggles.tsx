@@ -1,7 +1,7 @@
 "use client";
 
 import { useGame } from "@/store/useGame";
-import { UNDERGLOW_COLORS, cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleHazards, toggleLights, toggleRain } from "@/lib/vehicle";
+import { UNDERGLOW_COLORS, cycleDriveMode, cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleHazards, toggleLights, toggleRain, toggleTransmission } from "@/lib/vehicle";
 import { TIME_LABEL } from "@/lib/environment";
 
 /** Botones de motor y luces (también teclas I y L). */
@@ -12,6 +12,8 @@ export default function VehicleToggles() {
   const timeOfDay = useGame((s) => s.timeOfDay);
   const underglow = useGame((s) => s.underglow);
   const raining = useGame((s) => s.raining);
+  const transmission = useGame((s) => s.transmission);
+  const driveMode = useGame((s) => s.driveMode);
   const ugColor = UNDERGLOW_COLORS[underglow] ?? null;
   const nextTime = TIME_LABEL[((timeOfDay + 1) % 3) as 0 | 1 | 2];
   const base = "pointer-events-auto grid size-9 place-items-center rounded-full text-base shadow-lg backdrop-blur transition-colors";
@@ -94,7 +96,44 @@ export default function VehicleToggles() {
       >
         {raining ? "⛈️" : "☔"}
       </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          toggleTransmission();
+          e.currentTarget.blur();
+        }}
+        aria-label={transmission === "auto" ? "Caja automática · cambiar a estándar (K)" : "Caja estándar · cambiar a automática (K)"}
+        title={transmission === "auto" ? "Caja automática · cambiar a estándar (K)" : "Caja estándar (Shift sube, F baja) · cambiar a automática (K)"}
+        className={`${base} font-display text-[11px] font-bold ${transmission === "manual" ? "bg-ink text-cream ring-1 ring-white/30" : "bg-white/90 text-ink"}`}
+      >
+        {transmission === "auto" ? "AT" : "MT"}
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          cycleDriveMode();
+          e.currentTarget.blur();
+        }}
+        aria-label={`Tracción ${driveMode} · cambiar (G)`}
+        title={`Tracción ${driveMode} · 2H / 4H / 4L (G)`}
+        className={`${base} font-display text-[11px] font-bold ${driveMode === "2H" ? "bg-white/90 text-ink" : driveMode === "4H" ? "bg-[#ffb020] text-ink" : "bg-coral text-white"}`}
+      >
+        {driveMode}
+      </button>
     </>
+  );
+}
+
+/** Aviso corto en pantalla (modo de tracción, caja, atascos…). */
+export function NoticeToast() {
+  const notice = useGame((s) => s.notice);
+  if (!notice) return null;
+  return (
+    <div className="pointer-events-none absolute inset-x-0 top-[22%] flex justify-center px-4">
+      <p key={notice.id} className="rounded-2xl bg-ink/85 px-4 py-2 text-center font-display text-base font-bold text-cream shadow-xl">
+        {notice.text}
+      </p>
+    </div>
   );
 }
 

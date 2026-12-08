@@ -37,6 +37,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "night-owl", icon: "🦉", title: "Noctámbulo", text: "Conduce de noche" },
   { id: "storm", icon: "⛈️", title: "Piloto de tormenta", text: "Conduce bajo la lluvia" },
   { id: "rally", icon: "🏁", title: "Piloto de rally", text: "Termina el rally contrarreloj hasta el mirador" },
+  { id: "summit", icon: "🏔️", title: "Rey de la sierra", text: "Sube en la camioneta a la cumbre de la sierra" },
   { id: "lookout", icon: "🏔️", title: "Vista panorámica", text: "Sube en 4x4 al mirador de la montaña" },
   { id: "first-token", icon: "💾", title: "¡Encontraste uno!", text: "Recoge tu primer token </>" },
   { id: "collector", icon: "🏆", title: "Coleccionista", text: "Recoge los 10 tokens </>" },

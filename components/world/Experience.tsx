@@ -20,6 +20,9 @@ import CarAudio from "./car/CarAudio";
 import Fun from "./Fun";
 import Grass from "./Grass";
 import Creek from "./Creek";
+import MudPits from "./MudPits";
+import Sierra from "./Sierra";
+import TrafficLights from "./TrafficLights";
 import Wildlife from "./Wildlife";
 import Atmosphere from "./Atmosphere";
 import PhotoCapture from "./PhotoCapture";
@@ -56,6 +59,8 @@ function World() {
           <ZoneColliders />
           <Ramps />
           <LookoutPhysics />
+          <Sierra />
+          <TrafficLights />
           <Car />
           <ReadySignal />
         </Physics>
@@ -65,6 +70,7 @@ function World() {
       <NatureVisuals trees={trees} />
       <Grass />
       <Creek />
+      <MudPits />
       <Wildlife />
       <Atmosphere />
       <LookoutSigns />

@@ -17,6 +17,10 @@ export const carState = {
   /** Velocidad lateral (m/s): cuánto desliza el coche de lado. */
   slip: 0,
   braking: false,
+  /** Volante: -1 (derecha) … 1 (izquierda), ya suavizado. */
+  steer: 0,
+  /** Freno de mano echado (palanca del interior). */
+  handbrake: false,
   /** Posiciones mundiales de las ruedas traseras (para humo). */
   rearWheels: [new Vector3(), new Vector3()] as const,
   /** Posición mundial del motor (humo/fuego cuando está dañado). */
@@ -38,6 +42,10 @@ export const carState = {
   water: 0,
   /** Barro en la carrocería (0 = limpio, 1 = cubierto). Se limpia con agua, lluvia o en el taller. */
   dirt: 0,
+  /** Lodo bajo las ruedas (0..1): poco agarre y mucha resistencia. */
+  mud: 0,
+  /** Golpe simulado (pruebas con ?debug): dirección hacia el obstáculo en ejes del coche. */
+  debugImpact: null as null | { x: number; z: number; amount: number },
   debugPlace: null as null | { position: [number, number, number]; yaw: number; roll?: number },
 };
 

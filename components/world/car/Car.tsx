@@ -14,7 +14,8 @@ import { AdditiveBlending, BufferAttribute, Color, CylinderGeometry, Curve, Eule
 import { glowTexture } from "@/lib/canvasTexture";
 import { envState } from "@/lib/environment";
 import { UNDERGLOW_COLORS } from "@/lib/vehicle";
-import { CABIN_Z, CarBody, WHEEL_Z, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, mudUniforms, useCarMaterials, type DentRefs, type PartName, type PartRefs, type Region } from "./CarModel";
+import { CABIN_Z, CarBody, DIFF_Y, GLASS_DAMAGE, WHEEL_Z, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, mudUniforms, useCarMaterials, type DentRefs, type GlassRefs, type PartName, type PartRefs, type Region } from "./CarModel";
+import CarInterior from "./CarInterior";
 import { emitParticles } from "../fx/Particles";
 import { explode } from "../fx/explode";
 import { externalHit } from "@/lib/fxState";
@@ -22,10 +23,11 @@ import { recenterCamera } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
 import { engineReady } from "@/lib/vehicle";
 import { carState, MAX_HEALTH } from "@/lib/carState";
-import { input, sampleInput } from "@/lib/input";
+import { autopilot, input, sampleInput } from "@/lib/input";
+import { GEAR_FORCE, IDLE, LOW_RANGE, MAX_GEAR, clutchRpm, drivetrain, setGear, torqueAt, wheelRpm } from "@/lib/drivetrain";
 import { useGame } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
-import { RALLY, SPAWN, ZONES, ZONE_PAD_RADIUS, isOnRoad, spawnForZone } from "@/lib/world";
+import { RALLY, SIERRA_SPAWN, SPAWN, ZONES, ZONE_PAD_RADIUS, isOnRoad, mudAt, spawnForZone } from "@/lib/world";
 import { heightAt, waterAt } from "@/lib/terrain";
 import { useRally } from "@/store/useRally";
 
@@ -42,6 +44,10 @@ const TUNING = {
   engineForce: 1750,
   reverseForce: 900,
   brakeForce: 6,
+  /** Freno de mano: bloquea las ruedas traseras. */
+  handbrakeForce: 8,
+  /** Resistencia del lodo (N) en el centro de un lodazal. */
+  mudDrag: 950,
   rollingBrake: 0.25,
   maxSpeed: 30, // m/s
   maxReverse: 9,
@@ -64,6 +70,9 @@ const TUNING = {
   antiRollAngle: 260,
   antiRollDamping: 40,
 };
+
+/** Fuerza útil (N) en el lodo según la tracción. */
+const MUD_TRACTION = { "2H": 520, "4H": 1500, "4L": 2600 } as const;
 
 /** Daños: cambio brusco de velocidad (m/s en un paso) a partir del cual cuenta como choque. */
 const DAMAGE = {
@@ -114,6 +123,8 @@ const springMat = new MeshStandardMaterial({ color: "#ffc21a", roughness: 0.35, 
 const damperMat = new MeshStandardMaterial({ color: "#2b2a31", roughness: 0.4, metalness: 0.7 });
 const armGeo = new CylinderGeometry(0.035, 0.035, 1, 6);
 const armMat = new MeshStandardMaterial({ color: "#3a3842", roughness: 0.45, metalness: 0.7 });
+/** Flechas (palieres) del diferencial a cada rueda. */
+const shaftGeo = new CylinderGeometry(0.032, 0.032, 1, 6);
 /** Puntos de la suspensión (lado +X; se reflejan para el otro lado). */
 const SUSP = {
   shockTop: [0.6, 0.12], // [x, y] bajo la carrocería (por dentro de la llanta)
@@ -222,7 +233,8 @@ export default function Car() {
   const shocks = useRef<(Group | null)[]>([]);
   const arms = useRef<(Mesh | null)[]>([]);
   const susp = useRef({ prevV: new Vector3(), acc: new Vector3(), h: 0, hv: 0, p: 0, pv: 0, r: 0, rv: 0 });
-  const blink = useRef({ side: 0, hold: 0, phase: 0, on: false, active: false });
+  const blink = useRef({ side: 0, turned: 0, prevYaw: 0, phase: 0, on: false, active: false });
+  const shafts = useRef<(Mesh | null)[]>([]);
   const underLight = useRef<PointLight>(null);
   const underGlow = useRef<Mesh>(null);
   const underStrip = useRef<Mesh>(null);
@@ -235,6 +247,7 @@ export default function Car() {
   // Estado de daños (mutable, fuera de React).
   const parts = useMemo<PartRefs>(() => ({}), []);
   const dents = useMemo<DentRefs>(() => [], []);
+  const glass = useMemo<GlassRefs>(() => ({ front: [], rear: [], left: [], right: [] }), []);
   const damage = useRef({
     region: { front: 0, rear: 0, left: 0, right: 0 } as Record<Region, number>,
     broken: new Set<PartName>(),
@@ -280,7 +293,12 @@ export default function Car() {
     d.broken.clear();
     d.region = { front: 0, rear: 0, left: 0, right: 0 };
     m.paint.color.set(PAINT_COLOR);
-    m.glass.color.set("#1b2536");
+    for (const panes of Object.values(glass))
+      for (const pane of panes) {
+        pane.visible = true;
+        pane.material = m.glass;
+        pane.userData.state = 0;
+      }
     m.headlight.emissiveIntensity = 4;
     carState.health = MAX_HEALTH;
     carState.destroyed = false;
@@ -322,6 +340,35 @@ export default function Car() {
     });
   };
 
+  /**
+   * Cristales de una zona: 1 = se estrellan, 2 = se rompen en pedazos. El más cercano al golpe
+   * recibe el nivel completo; el resto de la zona, uno menos.
+   */
+  const damageGlass = (region: Region, level: 1 | 2, hit: Vector3 | null, silent = false) => {
+    const panes = glass[region];
+    if (!panes.length) return;
+    let nearest = panes[0]!;
+    if (hit) for (const p of panes) if (p.position.distanceToSquared(hit) < nearest.position.distanceToSquared(hit)) nearest = p;
+    let cracked = false;
+    let shattered = false;
+    for (const pane of panes) {
+      const want = !hit || pane === nearest ? level : level - 1;
+      const cur = (pane.userData.state as number | undefined) ?? 0;
+      if (want <= cur) continue;
+      pane.userData.state = want;
+      if (want === 1) {
+        pane.material = m.glassCracked;
+        cracked = true;
+      } else {
+        pane.visible = false;
+        shattered = true;
+        pane.getWorldPosition(_p2);
+        emitParticles({ kind: "fire", position: _p2, count: 16, speedJitter: 2.6, velocity: { x: 0, y: 1.5, z: 0 }, gravity: 11, size: [0.03, 0.07], life: [0.4, 0.9], grow: 0, color: "#d6ecff" });
+      }
+    }
+    if (!silent && (cracked || shattered)) gameAudio.glass(shattered);
+  };
+
   const destroy = (pushDir: Vector3) => {
     const b = body.current;
     const d = damage.current;
@@ -339,7 +386,8 @@ export default function Car() {
     b.applyTorqueImpulse({ x: (Math.random() - 0.5) * 300, y: (Math.random() - 0.5) * 200, z: (Math.random() - 0.5) * 300 }, true);
 
     m.paint.color.copy(CHARRED);
-    m.glass.color.set("#0c0a0d");
+    for (const region of Object.keys(glass) as Region[]) damageGlass(region, 2, null, true);
+    gameAudio.glass(true);
     m.headlight.emissiveIntensity = 0;
   };
 
@@ -361,6 +409,11 @@ export default function Car() {
     const strength = Math.min(0.12 + amount * 0.012, 0.45);
     const radius = 0.8 + amount * 0.015;
     for (const mesh of dents) if (mesh.visible && mesh.parent?.visible !== false) dentMesh(mesh, g, hit, inward, strength, radius);
+
+    // Cristales: se estrellan con el daño acumulado en la zona (o con un golpe fuerte) y luego se rompen.
+    const acc = d.region[region];
+    const glassLevel = acc >= GLASS_DAMAGE.shatter || amount > 28 ? 2 : acc >= GLASS_DAMAGE.crack || amount > 11 ? 1 : 0;
+    if (glassLevel) damageGlass(region, glassLevel, _p.set(hit.x, 1.1, hit.z));
 
     // Chispas en el punto de choque.
     _p.copy(hit);
@@ -389,6 +442,8 @@ export default function Car() {
     b.setLinvel({ x: 0, y: 0, z: 0 }, true);
     b.setAngvel({ x: 0, y: 0, z: 0 }, true);
     steer.current = 0;
+    drivetrain.gear = 1;
+    drivetrain.shiftUntil = 0;
     Object.assign(susp.current, { h: 0, hv: 0, p: 0, pv: 0, r: 0, rv: 0 });
     susp.current.prevV.set(0, 0, 0);
     susp.current.acc.set(0, 0, 0);
@@ -420,11 +475,40 @@ export default function Car() {
     const speedFactor = Math.min(Math.abs(speed) / TUNING.maxSpeed, 1);
     const targetSteer = ((frozen || dead ? 0 : inp.steer) * TUNING.maxSteer + pull) * (1 - 0.55 * speedFactor);
     steer.current += (targetSteer - steer.current) * Math.min(1, TUNING.steerSpeed * dt);
+    carState.steer = steer.current / TUNING.maxSteer;
+    carState.handbrake = inp.handbrake && !dead;
 
+    // ── Caja de cambios y motor ──
+    const game = useGame.getState();
+    const mode = game.driveMode;
+    // El piloto automático del recorrido guiado siempre conduce en automática.
+    const manual = game.transmission === "manual" && !autopilot.active;
+    const dtn = drivetrain;
+    const now = performance.now();
+    // Reversa: al pedir marcha atrás parado entra sola (en las dos cajas); al acelerar vuelve a 1ª.
+    if (throttle < 0 && speed < 0.5 && dtn.gear > 0) setGear(-1);
+    else if (throttle > 0 && speed > -0.5 && dtn.gear < 0) setGear(1);
+    let rpm = wheelRpm(speed, dtn.gear, mode);
+    // Automática: sube al acercarse al corte (antes si se va suave) y baja cuando el motor cae.
+    if (!manual && dtn.gear > 0 && now > dtn.shiftUntil) {
+      if (rpm > (throttle > 0.1 ? 0.88 : 0.62) && dtn.gear < MAX_GEAR) setGear(dtn.gear + 1);
+      else if (dtn.gear > 1 && rpm < 0.32) setGear(dtn.gear - 1);
+      rpm = wheelRpm(speed, dtn.gear, mode);
+    }
+    const shifting = now < dtn.shiftUntil;
+    const low = mode === "4L" ? LOW_RANGE.force : 1;
+    const effRpm = clutchRpm(rpm, dtn.gear);
     // El motor rinde menos cuanto más dañado está.
-    // Curva de par: mucha fuerza a baja velocidad (para trepar), menos arriba.
-    const torqueCurve = Math.max(0.6, 1.3 - (0.75 * Math.abs(speed)) / 28);
-    const enginePower = TUNING.engineForce * torqueCurve * (0.55 + 0.45 * (carState.health / MAX_HEALTH));
+    const health = 0.55 + 0.45 * (carState.health / MAX_HEALTH);
+    const gearForce = dtn.gear < 0 ? TUNING.reverseForce / TUNING.engineForce : GEAR_FORCE[dtn.gear]!;
+    const enginePower = shifting || rpm >= 1 ? 0 : TUNING.engineForce * gearForce * low * torqueAt(effRpm) * health;
+    dtn.lug = manual && throttle > 0.1 && dtn.gear >= 2 && rpm < 0.2;
+    // Rpm que se ven y se oyen: ralentí, embrague patinando al arrancar, o en el aire revolucionado.
+    let shownRpm = Math.max(IDLE, rpm);
+    if (throttle !== 0 && !shifting) shownRpm = Math.max(shownRpm, effRpm + 0.06 * Math.abs(throttle));
+    if (!carState.grounded && throttle !== 0) shownRpm = Math.min(1.02, shownRpm + 0.35 * Math.abs(throttle));
+    dtn.rpm = !game.engineOn || dead ? 0 : Math.min(1.02, shownRpm);
+
     let engine = 0;
     let brake = 0;
     if (throttle > 0) {
@@ -432,22 +516,45 @@ export default function Car() {
       else if (speed < TUNING.maxSpeed) engine = enginePower * throttle;
     } else if (throttle < 0) {
       if (speed > 0.5) brake = TUNING.brakeForce;
-      else if (speed > -TUNING.maxReverse) engine = TUNING.reverseForce * throttle;
+      else if (speed > -TUNING.maxReverse) engine = -enginePower * -throttle;
     } else {
-      brake = dead ? 1.5 : TUNING.rollingBrake;
+      // Freno motor: más fuerte en marchas cortas y en 4L (para bajar cuestas despacio).
+      brake = dead ? 1.5 : TUNING.rollingBrake + (game.engineOn && !shifting ? Math.min(1, rpm) * (mode === "4L" ? 0.9 : 0.3) : 0);
     }
     if (frozen) brake = TUNING.brakeForce * 2;
+
+    // Lodo bajo el coche (0..1): las llantas agarran poco y el barro frena.
+    {
+      const t = b.translation();
+      carState.mud = carState.grounded ? mudAt(t.x, t.z) : 0;
+    }
+    const mud = carState.mud;
+    // En el lodo las llantas patinan: la fuerza útil depende de la tracción (en 2H no alcanza
+    // para vencer el barro; en 4H se sale despacio y en 4L con soltura). El motor se revoluciona.
+    if (mud > 0.02 && engine !== 0) {
+      const cap = MUD_TRACTION[mode];
+      const lim = Math.abs(engine) * (1 - mud) + cap * mud;
+      if (Math.abs(engine) > lim) {
+        engine = Math.sign(engine) * lim;
+        dtn.rpm = Math.max(dtn.rpm, Math.min(1, 0.45 + 0.45 * Math.abs(throttle)));
+      }
+    }
+    // Reparto de tracción: 2H solo atrás; 4H/4L a las cuatro (40/60).
+    const split = mode === "2H" ? { front: 0, rear: 0.5 } : { front: 0.2, rear: 0.3 };
+    // El freno de mano bloquea las traseras: derrapan si se va rápido y sujetan el coche parado.
+    const hb = handbrake && !frozen;
+    const sliding = hb && Math.abs(speed) > 1.5;
 
     let grounded = 0;
     for (let i = 0; i < 4; i++) {
       const rear = i >= 2;
-      // Tracción 4x4: 40% delante, 60% detrás.
-      c.setWheelEngineForce(i, engine * (rear ? 0.3 : 0.2));
+      c.setWheelEngineForce(i, engine * (rear ? split.rear : split.front));
       c.setWheelSteering(i, rear ? 0 : steer.current);
-      c.setWheelBrake(i, rear && handbrake ? Math.max(brake, 2) : brake);
+      c.setWheelBrake(i, rear && hb ? Math.max(brake, TUNING.handbrakeForce) : brake);
       const wet = 1 - envState.rain * 0.28;
-      c.setWheelFrictionSlip(i, (rear && handbrake && !frozen ? TUNING.driftFrictionSlip : TUNING.frictionSlip) * wet);
-      c.setWheelSideFrictionStiffness(i, rear && handbrake && !frozen ? TUNING.driftSideStiffness : 1);
+      const grip = 1 - mud * (mode === "4L" ? 0.6 : 0.72);
+      c.setWheelFrictionSlip(i, (rear && sliding ? TUNING.driftFrictionSlip : TUNING.frictionSlip) * wet * grip);
+      c.setWheelSideFrictionStiffness(i, rear && sliding ? TUNING.driftSideStiffness : 1);
       if (c.wheelIsInContact(i)) grounded++;
     }
 
@@ -464,6 +571,15 @@ export default function Car() {
         const v = b.linvel();
         const k = TUNING.chassisMass * carState.water * 1.1 * dt;
         b.applyImpulse({ x: -v.x * k, y: 0, z: -v.z * k }, true);
+      }
+    }
+    // Lodo: resistencia que se opone al avance (en 2H uno se queda atascado; en 4x4 se sale).
+    if (mud > 0.02) {
+      const v = b.linvel();
+      const hv = Math.hypot(v.x, v.z);
+      if (hv > 0.05) {
+        const f = (mud * (TUNING.mudDrag + 60 * hv) * dt) / hv;
+        b.applyImpulse({ x: -v.x * f, y: 0, z: -v.z * f }, true);
       }
     }
 
@@ -483,7 +599,7 @@ export default function Car() {
 
       const df = -TUNING.downforce * Math.abs(speed) * TUNING.chassisMass * dt;
       b.applyImpulse({ x: _up.x * df, y: _up.y * df, z: _up.z * df }, true);
-      if (handbrake && !frozen && !dead && Math.abs(speed) > 5) {
+      if (sliding && !dead && Math.abs(speed) > 5) {
         b.applyTorqueImpulse({ x: 0, y: inp.steer * 9 * dt * Math.sign(speed), z: 0 }, true);
       }
     } else if (!frozen && !dead) {
@@ -553,7 +669,9 @@ export default function Car() {
           ? SPAWN
           : game.teleportTo === "rally"
             ? { position: [rx, heightAt(rx, rz) + 1.6, rz] as [number, number, number], yaw: RALLY.start.yaw }
-            : spawnForZone(game.teleportTo);
+            : game.teleportTo === "sierra"
+              ? { position: [SIERRA_SPAWN.position[0], heightAt(...SIERRA_SPAWN.position) + 1.6, SIERRA_SPAWN.position[1]] as [number, number, number], yaw: SIERRA_SPAWN.yaw }
+              : spawnForZone(game.teleportTo);
       placeCar(t.position, t.yaw);
       repair();
       recenterCamera();
@@ -594,6 +712,11 @@ export default function Car() {
     }
 
 
+    if (carState.debugImpact) {
+      const hit = carState.debugImpact;
+      carState.debugImpact = null;
+      applyImpact(new Vector3(hit.x, 0, hit.z).normalize(), hit.amount);
+    }
     if (carState.debugPlace) {
       placeCar(carState.debugPlace.position, carState.debugPlace.yaw, carState.debugPlace.roll);
       carState.debugPlace = null;
@@ -608,7 +731,8 @@ export default function Car() {
       wheel.position.set(conn[0], conn[1] - susp, conn[2]);
       wheel.rotation.y = c.wheelSteering(i) ?? 0;
       const spin = wheel.children[0];
-      if (spin) spin.rotation.x = c.wheelRotation(i) ?? 0;
+      // Con el freno de mano las traseras se ven bloqueadas.
+      if (spin && !(i >= 2 && carState.handbrake)) spin.rotation.x = c.wheelRotation(i) ?? 0;
     }
 
     // Luces: faros, haces y luces traseras según el interruptor.
@@ -629,12 +753,23 @@ export default function Car() {
     // Reversa: luces blancas al ir hacia atrás.
     m.reverse.emissiveIntensity = !carState.destroyed && carState.speed < -0.4 ? 3.5 : 0;
 
-    // Direccionales automáticas al girar (+ intermitentes de emergencia con Q o si vuelca).
+    // Direccionales manuales (Z / X) que se cancelan solas al terminar la vuelta,
+    // como las de verdad (+ intermitentes de emergencia con Q o si vuelca).
     const bk = blink.current;
-    if (Math.abs(steer.current) > 0.22 && Math.abs(carState.speed) > 0.5 && !carState.destroyed) {
-      bk.side = Math.sign(steer.current);
-      bk.hold = 0.6;
-    } else if ((bk.hold -= delta) <= 0) bk.side = 0;
+    const want = carState.destroyed ? 0 : game.blinker;
+    if (want !== 0) {
+      if (bk.side !== want) {
+        bk.side = want;
+        bk.turned = 0;
+        bk.prevYaw = carState.yaw;
+      }
+      let dy = carState.yaw - bk.prevYaw;
+      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      bk.prevYaw = carState.yaw;
+      // Ángulo girado hacia el lado de la direccional (+yaw = izquierda).
+      bk.turned = Math.max(0, bk.turned + dy * want);
+      if (bk.turned > 0.9 && Math.abs(carState.steer) < 0.15) game.setBlinker(0);
+    } else bk.side = 0;
     const hazards = (game.hazards || upsideTimer.current > 1.2) && !carState.destroyed;
     const active = hazards || bk.side !== 0;
     if (active && !bk.active) bk.phase = 0;
@@ -675,6 +810,7 @@ export default function Car() {
       const p = carState.position;
       let dirt = carState.dirt;
       if (carState.water > 0.05) dirt -= fdt * (0.12 + v * 0.03);
+      else if (carState.mud > 0.1) dirt += fdt * carState.mud * (0.12 + Math.min(v, 10) * 0.03);
       else if (carState.grounded && v > 2.5 && !isOnRoad(p.x, p.z)) dirt += fdt * 0.0025 * Math.min(v, 22) * (envState.rain > 0.3 ? 2 : 1);
       dirt -= fdt * 0.025 * envState.rain;
       carState.dirt = Math.min(1, Math.max(0, dirt));
@@ -739,6 +875,13 @@ export default function Car() {
         _sa.set(tx, bodyY(tx, SUSP.shockTop[1]!, z), z);
         _sb.set(hubX, wy + 0.04, z);
         stretchBetween(sh, _sa, _sb);
+      }
+      const sh2 = shafts.current[i];
+      if (sh2) {
+        const dx = sx * 0.16;
+        _sa.set(dx, bodyY(dx, DIFF_Y, z), z);
+        _sb.set(hubX, wy, z);
+        stretchBetween(sh2, _sa, _sb);
       }
       for (let k = 0; k < 2; k++) {
         const arm = arms.current[i * 2 + k];
@@ -825,7 +968,8 @@ export default function Car() {
         <CuboidCollider args={[0.92, 0.52, 1.4]} position={[0, 1.26, CABIN_Z]} friction={0.4} restitution={0.05} density={0} />
         <group ref={chassis}>
           <group ref={bodyRef}>
-            <CarBody m={m} parts={parts} dents={dents} />
+            <CarBody m={m} parts={parts} dents={dents} glass={glass} />
+            <CarInterior m={m} />
             {/* Resplandor de las calaveras (freno / luces) */}
             {[-0.8, 0.8].map((x, i) => (
               <mesh key={x} ref={(el) => void (brakeGlows.current[i] = el)} position={[x, 0.5, -2.08]} rotation-y={Math.PI} visible={false} renderOrder={2}>
@@ -843,6 +987,7 @@ export default function Car() {
               {[0, 1].map((k) => (
                 <mesh key={k} ref={(el) => void (arms.current[i * 2 + k] = el)} geometry={armGeo} material={armMat} castShadow />
               ))}
+              <mesh ref={(el) => void (shafts.current[i] = el)} geometry={shaftGeo} material={armMat} />
             </group>
           ))}
           {/* Faros: solo luz real proyectada (sin conos falsos). */}

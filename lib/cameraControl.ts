@@ -1,3 +1,5 @@
+import { Object3D } from "three";
+
 /**
  * Control manual de la cámara (estilo GTA): el jugador la orbita con el ratón o el dedo
  * y, al conducir, vuelve sola detrás del coche poco después de soltarla.
@@ -16,7 +18,15 @@ export const cameraControl = {
   recenterNow: false,
   /** Avance de la intro de cámara (0..1), por frames (no se salta si el primer frame tarda). */
   introT: 0,
+  /** Persecución (detrás) o desde el asiento del conductor (tecla V). */
+  mode: "chase" as "chase" | "cockpit",
 };
+
+/** Cambia entre la cámara de persecución y la del asiento del conductor. */
+export function toggleCockpit() {
+  cameraControl.mode = cameraControl.mode === "chase" ? "cockpit" : "chase";
+  cameraControl.recenterNow = true;
+}
 
 /** Límites más amplios en el modo foto. */
 export const PHOTO_LIMITS = { pitchMin: -0.45, pitchMax: 1.3, zoomMin: 0.3, zoomMax: 4.5 };
@@ -39,3 +49,6 @@ export const CAMERA_LIMITS = {
 export function recenterCamera() {
   cameraControl.recenterNow = true;
 }
+
+/** Punto de vista del conductor (lo coloca CarInterior dentro de la carrocería; lo usa la cámara). */
+export const cockpitAnchor = new Object3D();

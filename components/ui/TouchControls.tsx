@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { input, touch } from "@/lib/input";
 import { useGame } from "@/store/useGame";
+import { cameraControl, toggleCockpit } from "@/lib/cameraControl";
+import { shift, toggleBlinker } from "@/lib/vehicle";
 
 /** ¿Pantalla táctil? (se decide en el navegador). */
 export function useIsTouch() {
@@ -125,6 +127,58 @@ function Round({ label, aria, onChange, size, className = "" }: { label: React.R
   );
 }
 
+/** Botón pequeño de un toque (direccionales, cámara). */
+function Tap({ aria, active, onTap, children }: { aria: string; active?: boolean; onTap: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-label={aria}
+      aria-pressed={active}
+      className={`pointer-events-auto grid touch-none place-items-center rounded-full font-display font-bold text-white ring-2 backdrop-blur-sm select-none ${active ? "bg-mint/60 ring-mint" : "bg-ink/45 ring-white/35"}`}
+      style={{ width: "var(--btn-tap)", height: "var(--btn-tap)" }}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        buzz();
+        onTap();
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Direccionales y cámara interior, encima de las flechas. */
+function CarButtons() {
+  const blinker = useGame((s) => s.blinker);
+  const [cockpit, setCockpit] = useState(() => cameraControl.mode === "cockpit");
+  const arrow = (d: string) => (
+    <svg viewBox="0 0 24 24" className="w-[55%]" aria-hidden>
+      <path d={d} fill="currentColor" />
+    </svg>
+  );
+  return (
+    <div className="flex items-center gap-[2vh] text-[clamp(11px,3vh,16px)]">
+      <Tap aria="Direccional izquierda" active={blinker === 1} onTap={() => toggleBlinker(1)}>
+        {arrow("M3 12 L11 4 L11 9 L21 9 L21 15 L11 15 L11 20 Z")}
+      </Tap>
+      <Tap
+        aria={cockpit ? "Cámara de fuera" : "Cámara desde el asiento"}
+        active={cockpit}
+        onTap={() => {
+          toggleCockpit();
+          setCockpit(cameraControl.mode === "cockpit");
+        }}
+      >
+        🎥
+      </Tap>
+      <Tap aria="Direccional derecha" active={blinker === -1} onTap={() => toggleBlinker(-1)}>
+        {arrow("M21 12 L13 4 L13 9 L3 9 L3 15 L13 15 L13 20 Z")}
+      </Tap>
+    </div>
+  );
+}
+
 /** Controles en pantalla para móvil (pensados para horizontal). */
 export default function TouchControls() {
   const isTouch = useIsTouch();
@@ -132,6 +186,7 @@ export default function TouchControls() {
   const openPanel = useGame((s) => s.openPanel);
   const intro = useGame((s) => s.intro);
   const photoMode = useGame((s) => s.photoMode);
+  const manual = useGame((s) => s.transmission === "manual");
 
   // Soltar todo si los controles desaparecen (panel abierto, etc.).
   useEffect(() => {
@@ -157,13 +212,17 @@ export default function TouchControls() {
           "--pedal-brake-h": "clamp(68px, 21vh, 112px)",
           "--btn-round": "clamp(34px, 10vh, 50px)",
           "--btn-drift": "clamp(50px, 16vh, 82px)",
+          "--btn-tap": "clamp(30px, 9vh, 42px)",
         } as React.CSSProperties
       }
     >
       {/* Izquierda: dirección */}
-      <div className="absolute bottom-[max(12px,env(safe-area-inset-bottom))] left-[max(14px,env(safe-area-inset-left))] flex items-end gap-[2.5vh]">
-        <Arrow dir="left" />
-        <Arrow dir="right" />
+      <div className="absolute bottom-[max(12px,env(safe-area-inset-bottom))] left-[max(14px,env(safe-area-inset-left))] flex flex-col items-center gap-[2.5vh]">
+        <CarButtons />
+        <div className="flex items-end gap-[2.5vh]">
+          <Arrow dir="left" />
+          <Arrow dir="right" />
+        </div>
       </div>
 
       {/* Derecha: acciones + pedales */}
@@ -200,7 +259,19 @@ export default function TouchControls() {
           />
         </div>
         <Pedal kind="brake" />
-        <Pedal kind="gas" />
+        <div className="flex flex-col items-center gap-[2vh]">
+          {manual && (
+            <div className="flex gap-[1.5vh] text-[clamp(14px,3.6vh,20px)]">
+              <Tap aria="Bajar marcha" onTap={() => shift(-1)}>
+                −
+              </Tap>
+              <Tap aria="Subir marcha" onTap={() => shift(1)}>
+                +
+              </Tap>
+            </div>
+          )}
+          <Pedal kind="gas" />
+        </div>
       </div>
     </div>
   );

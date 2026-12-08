@@ -12,7 +12,7 @@ import { emitParticles } from "./fx/Particles";
 
 const HALF = CREEK.bed + 1.6;
 
-const vert = /* glsl */ `
+export const vert = /* glsl */ `
   attribute float aFlow;
   varying float vFlow;
   varying float vSide;
@@ -26,7 +26,7 @@ const vert = /* glsl */ `
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
-const frag = /* glsl */ `
+export const frag = /* glsl */ `
   uniform float uTime;
   uniform vec3 uDeep;
   uniform vec3 uShallow;

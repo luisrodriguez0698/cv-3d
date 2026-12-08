@@ -57,7 +57,8 @@ class GameAudio {
   // Estado del motor (en segundos del AudioContext).
   private startUntil = 0;
   private blipUntil = 0;
-  private rpm = 0;
+  /** Revoluciones normalizadas (0 = apagado, ≈0.16 ralentí, 1 = corte). Las lee el tablero. */
+  rpm = 0;
   private prevThrottle = 0;
   muted = false;
 
@@ -348,7 +349,7 @@ class GameAudio {
   }
 
   /** Actualización continua (una vez por frame). */
-  update(s: { speed: number; throttle: number; drifting: boolean; grounded: boolean; destroyed: boolean; horn: boolean; paused: boolean; engineOn: boolean; rain?: number; offRoad?: boolean }) {
+  update(s: { speed: number; throttle: number; drifting: boolean; grounded: boolean; destroyed: boolean; horn: boolean; paused: boolean; engineOn: boolean; rain?: number; offRoad?: boolean; rpm?: number; lug?: boolean }) {
     const ctx = this.ctx;
     const e = this.engine;
     if (!ctx || !e || !this.screech || !this.horn) return;
@@ -364,6 +365,8 @@ class GameAudio {
     const inGear = Math.min(1, (v - gears[g]!) / (gears[g + 1]! - gears[g]!));
     let target = 0.16 + inGear * 0.7 + load * 0.1;
     if (!s.grounded) target += load * 0.3;
+    // Con la caja del coche: rpm reales del motor (cambios, reductora, corte de inyección).
+    if (s.rpm !== undefined) target = Math.max(0.16, s.rpm * 0.94 + load * 0.06);
     if (t < this.blipUntil) target = Math.max(target, 0.55); // acelerón al arrancar
     if (!running) target = 0;
     // Suben rápido y bajan despacio (inercia del motor): al apagarlo "se muere".
@@ -381,7 +384,8 @@ class GameAudio {
     e.subGain.gain.setTargetAtTime(0.22 + load * 0.18, t, 0.08);
     e.mainFilter.frequency.setTargetAtTime(320 + rpm * 1500 + load * 700, t, 0.05);
     e.pulse.frequency.setTargetAtTime(Math.max(4, fire / 2), t, 0.04);
-    e.lopeDepth.gain.setTargetAtTime(running ? 0.16 * Math.max(0, 1 - rpm * 2.2) : 0, t, 0.2);
+    // Petardeo del ralentí; con el motor ahogado (marcha larga a poca velocidad) tironea mucho más.
+    e.lopeDepth.gain.setTargetAtTime(running ? 0.16 * Math.max(0, 1 - rpm * 2.2) + (s.lug ? 0.32 : 0) : 0, t, 0.2);
     e.exhaustFilter.frequency.setTargetAtTime(110 + rpm * 420 + load * 120, t, 0.05);
     e.exhaustGain.gain.setTargetAtTime(0.5 + load * 0.6, t, 0.06);
     // Transferencia y llantas: dependen de la velocidad real del coche.
@@ -498,6 +502,39 @@ class GameAudio {
     src.connect(bp).connect(g).connect(this.master);
     src.start(now);
     src.stop(now + 0.7);
+  }
+
+  /** Cristal que se estrella (`shatter` = se rompe en pedazos). */
+  glass(shatter: boolean) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.noise) return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const hp = ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = shatter ? 2600 : 3800;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(shatter ? 0.7 : 0.35, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (shatter ? 0.5 : 0.18));
+    src.connect(hp).connect(g).connect(this.master);
+    src.start(now);
+    src.stop(now + 0.6);
+    // Tintineo de los pedazos al caer.
+    const n = shatter ? 9 : 2;
+    for (let i = 0; i < n; i++) {
+      const t = now + 0.03 + Math.random() * (shatter ? 0.45 : 0.08);
+      const o = ctx.createOscillator();
+      o.type = "sine";
+      o.frequency.value = 2800 + Math.random() * 3200;
+      const og = ctx.createGain();
+      og.gain.setValueAtTime(0.0001, t);
+      og.gain.exponentialRampToValueAtTime(0.09, t + 0.004);
+      og.gain.exponentialRampToValueAtTime(0.0001, t + 0.09 + Math.random() * 0.08);
+      o.connect(og).connect(this.master);
+      o.start(t);
+      o.stop(t + 0.2);
+    }
   }
 
   /** Golpe: ruido + "thump" escalados por la fuerza (0..1). */
@@ -623,6 +660,27 @@ class GameAudio {
   }
 
   /** Clic de interruptor (luces). */
+  /** Chicharra de falta (pasarse un alto). */
+  buzzer() {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const now = ctx.currentTime;
+    for (let i = 0; i < 2; i++) {
+      const t = now + i * 0.22;
+      const o = ctx.createOscillator();
+      o.type = "square";
+      o.frequency.value = 196;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.09, t + 0.01);
+      g.gain.setValueAtTime(0.09, t + 0.15);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.19);
+      o.connect(g).connect(this.master);
+      o.start(t);
+      o.stop(t + 0.2);
+    }
+  }
+
   click() {
     const ctx = this.ctx;
     if (!ctx || !this.master) return;

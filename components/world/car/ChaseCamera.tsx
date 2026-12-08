@@ -2,9 +2,9 @@
 
 import { useEffect, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { PerspectiveCamera, Vector3 } from "three";
+import { Euler, PerspectiveCamera, Quaternion, Vector3 } from "three";
 import { carState } from "@/lib/carState";
-import { CAMERA_LIMITS, INTRO_DURATION, PHOTO_LIMITS, cameraControl, photo } from "@/lib/cameraControl";
+import { CAMERA_LIMITS, INTRO_DURATION, PHOTO_LIMITS, cameraControl, cockpitAnchor, photo } from "@/lib/cameraControl";
 import { useGame } from "@/store/useGame";
 import { heightAt } from "@/lib/terrain";
 
@@ -12,6 +12,17 @@ const _desired = new Vector3();
 const _look = new Vector3();
 const _lookCurrent = new Vector3();
 const _center = new Vector3();
+const _q = new Quaternion();
+const _qLook = new Quaternion();
+const _e = new Euler();
+/** Plano cercano: muy corto dentro de la cabina (para ver el volante), normal fuera. */
+const NEAR = { chase: 0.3, cockpit: 0.04 };
+
+function setNear(camera: PerspectiveCamera, near: number) {
+  if (camera.near === near) return;
+  camera.near = near;
+  camera.updateProjectionMatrix();
+}
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -175,6 +186,33 @@ export default function ChaseCamera() {
       cc.yawOffset = wrap(cc.yawOffset) * (1 - k);
       cc.pitchOffset *= 1 - k;
     }
+
+    // ── Vista desde el asiento del conductor: la cabeza va pegada a la carrocería (se mueve con
+    // la suspensión) y se puede mirar alrededor arrastrando; al conducir vuelve a mirar al frente.
+    if (cc.mode === "cockpit" && !game.photoMode) {
+      cockpitAnchor.updateWorldMatrix(true, false);
+      cockpitAnchor.getWorldPosition(camera.position);
+      cockpitAnchor.getWorldQuaternion(_q);
+      const lookPitch = clamp(-cc.pitchOffset * 1.1 - 0.06, -0.95, 0.45);
+      _qLook.setFromEuler(_e.set(lookPitch, Math.PI + cc.yawOffset, 0, "YXZ"));
+      camera.quaternion.copy(_q).multiply(_qLook);
+      if (carState.shake > 0.01) {
+        const s = carState.shake * 0.05;
+        camera.position.x += (Math.random() - 0.5) * s;
+        camera.position.y += (Math.random() - 0.5) * s;
+        carState.shake *= Math.exp(-5 * dt);
+      }
+      setNear(camera, NEAR.cockpit);
+      const fov = 68 + speedK * 8;
+      if (Math.abs(camera.fov - fov) > 0.05) {
+        camera.fov += (fov - camera.fov) * (1 - Math.exp(-4 * dt));
+        camera.updateProjectionMatrix();
+      }
+      // Al volver a la cámara de fuera, se coloca directamente detrás.
+      initialized.current = false;
+      return;
+    }
+    setNear(camera, NEAR.chase);
 
     // Posición orbital alrededor del coche.
     const camYaw = yaw.current + cc.yawOffset;

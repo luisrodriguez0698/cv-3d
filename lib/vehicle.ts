@@ -1,5 +1,7 @@
 import { gameAudio } from "@/lib/audio";
 import { useGame } from "@/store/useGame";
+import { carState } from "@/lib/carState";
+import { MAX_GEAR, drivetrain, setGear, wheelRpm, type DriveMode } from "@/lib/drivetrain";
 
 /** Tiempo que tarda el motor en arrancar (coincide con el sonido del burro de arranque). */
 export const CRANK_MS = 900;
@@ -26,6 +28,66 @@ export function toggleLights() {
 export function toggleHazards() {
   const g = useGame.getState();
   g.setHazards(!g.hazards);
+  gameAudio.click();
+}
+
+/** Direccional manual (Z izquierda, X derecha): la misma tecla otra vez la apaga. */
+export function toggleBlinker(side: -1 | 1) {
+  const g = useGame.getState();
+  g.setBlinker(g.blinker === side ? 0 : side);
+  gameAudio.click();
+}
+
+/** Caja automática ↔ estándar (tecla K o botón). */
+export function toggleTransmission() {
+  const g = useGame.getState();
+  const next = g.transmission === "auto" ? "manual" : "auto";
+  useGame.setState({ transmission: next });
+  g.showNotice(next === "auto" ? "Caja automática" : "Caja estándar · Shift sube, F baja");
+  gameAudio.click();
+}
+
+/**
+ * Sube (+1) o baja (-1) una marcha. En automática pasa a estándar (como una tiptronic).
+ * No deja bajar si el motor se pasaría de vueltas.
+ */
+export function shift(dir: 1 | -1) {
+  const g = useGame.getState();
+  if (g.transmission === "auto") {
+    useGame.setState({ transmission: "manual" });
+    g.showNotice("Caja estándar · K para volver a automática");
+  }
+  if (drivetrain.gear < 0) {
+    if (dir > 0) setGear(1);
+    return;
+  }
+  const next = drivetrain.gear + dir;
+  if (next < 1 || next > MAX_GEAR) return;
+  if (dir < 0 && wheelRpm(carState.speed, next, g.driveMode) > 1.05) {
+    g.showNotice(`Muy rápido para bajar a ${next}ª`);
+    return;
+  }
+  setGear(next);
+  gameAudio.click();
+}
+
+const MODES: DriveMode[] = ["2H", "4H", "4L"];
+const MODE_TEXT: Record<DriveMode, string> = {
+  "2H": "2H · tracción trasera",
+  "4H": "4H · 4x4",
+  "4L": "4L · 4x4 con reductora (fuerza para subir y salir del lodo)",
+};
+
+/** 2H → 4H → 4L (tecla G o botón). Para meter o sacar la reductora hay que detenerse. */
+export function cycleDriveMode() {
+  const g = useGame.getState();
+  const next = MODES[(MODES.indexOf(g.driveMode) + 1) % MODES.length]!;
+  if ((next === "4L" || g.driveMode === "4L") && Math.abs(carState.speed) > 2) {
+    g.showNotice(next === "4L" ? "Detente para meter 4L" : "Detente para sacar la 4L");
+    return;
+  }
+  useGame.setState({ driveMode: next });
+  g.showNotice(MODE_TEXT[next]);
   gameAudio.click();
 }
 

@@ -212,3 +212,33 @@ export async function ensureCanvasFont() {
     timeout,
   ]).catch(() => undefined);
 }
+
+/** Letrero de madera con un título y una línea opcional (sierra, puentes, cumbre). */
+export function woodSignTexture(title: string, sub?: string) {
+  return make(512, 256, (ctx) => {
+    ctx.fillStyle = "#7a5230";
+    roundRect(ctx, 6, 6, 500, 244, 26);
+    ctx.fill();
+    ctx.strokeStyle = "#5a3a1f";
+    ctx.lineWidth = 10;
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(0,0,0,0.12)";
+    ctx.lineWidth = 3;
+    for (let y = 40; y < 240; y += 34) {
+      ctx.beginPath();
+      ctx.moveTo(24, y);
+      ctx.lineTo(488, y + 6);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#fff4df";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    fit(ctx, title, 700, 70, 450);
+    ctx.fillText(title, 256, sub ? 100 : 128);
+    if (sub) {
+      fit(ctx, sub, 500, 40, 450);
+      ctx.fillStyle = "#ffd9a0";
+      ctx.fillText(sub, 256, 178);
+    }
+  });
+}

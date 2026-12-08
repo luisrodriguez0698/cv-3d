@@ -5,7 +5,7 @@ import { useFrame } from "@react-three/fiber";
 import { BufferAttribute, BufferGeometry, Color, DoubleSide, InstancedMesh, MeshStandardMaterial, Object3D, Vector3 } from "three";
 import { carState } from "@/lib/carState";
 import { BEACH_START, heightAt } from "@/lib/terrain";
-import { LOOKOUT, PLAZA_RADIUS, PROP_SPOTS, RAMPS, ZONES, ZONE_PAD_RADIUS, isOnRoad, seededRandom, trailDistance, TRAIL, CREEK, creekDistance } from "@/lib/world";
+import { LOOKOUT, PLAZA_RADIUS, PROP_SPOTS, RAMPS, ZONES, ZONE_PAD_RADIUS, isOnRoad, seededRandom, trailDistance, TRAIL, CREEK, creekDistance, mudAt } from "@/lib/world";
 import { useGame, type Quality } from "@/store/useGame";
 
 /** Matas de pasto por calidad (cada mata = 4 hojas). */
@@ -51,6 +51,7 @@ function canGrow(x: number, z: number) {
   for (const p of PROP_SPOTS) if (Math.hypot(x - p[0], z - p[1]) < 3) return false;
   if (trailDistance(x, z).d < TRAIL.width / 2 + 0.4) return false;
   if (creekDistance(x, z).d < CREEK.bed + 3.5) return false;
+  if (mudAt(x, z) > 0) return false;
   if (Math.hypot(x - LOOKOUT.position[0], z - LOOKOUT.position[1]) < LOOKOUT.radius) return false;
   // Nada de pasto en roca ni nieve.
   const h = heightAt(x, z);

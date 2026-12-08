@@ -13,9 +13,9 @@ import {
   PlaneGeometry,
   type WebGLProgramParametersWithUniforms,
 } from "three";
-import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, ROAD_WIDTH, TRAIL, seededRandom, trailDistance, CREEK, creekDistance } from "@/lib/world";
+import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, ROAD_WIDTH, TRAIL, seededRandom, trailDistance, CREEK, creekDistance, mudAt, SIERRA, SIERRA_TRAIL, SIERRA_PLAZA, SUMMIT, onSierraRoad, polyNearest, riverNearest } from "@/lib/world";
 import { envState } from "@/lib/environment";
-import { BEACH_START, TERRAIN_SEGMENTS, TERRAIN_SIZE, heightAt, heightfieldData } from "@/lib/terrain";
+import { BEACH_START, TERRAIN_SEGMENTS, TERRAIN_SIZE, effectiveRadius, heightAt, heightfieldData } from "@/lib/terrain";
 
 /** Suelo low-poly con colores por triángulo: césped, roca en pendientes, nieve en cimas y arena. */
 function Ground() {
@@ -38,6 +38,7 @@ function Ground() {
     const pebble = new Color("#9c8f7a");
     const pebbleDark = new Color("#7d7262");
     const mud = new Color("#8a6a45");
+    const wetMud = new Color("#5b4128");
     const c = new Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -56,16 +57,31 @@ function Ground() {
       const h = (y0 + y1 + y2) / 3;
       // Pendiente aproximada del triángulo (diferencia de alturas / tamaño de celda).
       const slope = (Math.max(y0, y1, y2) - Math.min(y0, y1, y2)) / (TERRAIN_SIZE / TERRAIN_SEGMENTS);
-      const onTrail = trailDistance(cx, cz).d < TRAIL.width / 2 + 0.6 || Math.hypot(cx - LOOKOUT.position[0], cz - LOOKOUT.position[1]) < LOOKOUT.radius;
+      const er = r < 100 ? r : effectiveRadius(cx, cz);
+      const inSierra = r > 100 && Math.hypot(cx - SIERRA.center[0], cz - SIERRA.center[1]) < SIERRA.radius + 26;
+      const river = inSierra ? riverNearest(cx, cz) : null;
+      const onTrail =
+        trailDistance(cx, cz).d < TRAIL.width / 2 + 0.6 ||
+        Math.hypot(cx - LOOKOUT.position[0], cz - LOOKOUT.position[1]) < LOOKOUT.radius ||
+        (inSierra &&
+          (polyNearest(SIERRA_TRAIL.points, cx, cz).d < SIERRA_TRAIL.width / 2 + 0.6 ||
+            Math.hypot(cx - SUMMIT.position[0], cz - SUMMIT.position[1]) < SUMMIT.radius ||
+            onSierraRoad(cx, cz, 1.2) ||
+            Math.hypot(cx - SIERRA_PLAZA.position[0], cz - SIERRA_PLAZA.position[1]) < SIERRA_PLAZA.radius + 1));
       const creek = r < 100 ? creekDistance(cx, cz).d : 99;
-      if (creek < CREEK.bed + 1) c.copy(n < 0.5 ? pebble : pebbleDark);
+      const mudK = r < 100 ? mudAt(cx, cz) : 0;
+      if (river && river.d < river.bed + 1) c.copy(n < 0.5 ? pebble : pebbleDark);
+      else if (river && river.d < river.bed + 2.5 && h < river.water + 1.5) c.copy(n < 0.6 ? mud : dirtDark);
+      else if (mudK > 0.35) c.copy(n < 0.5 ? wetMud : mud).multiplyScalar(0.8);
+      else if (mudK > 0.05) c.copy(n < 0.6 ? mud : dirtDark);
+      else if (creek < CREEK.bed + 1) c.copy(n < 0.5 ? pebble : pebbleDark);
       else if (creek < CREEK.bed + 3.5) c.copy(n < 0.6 ? mud : dirtDark);
       else if (onTrail) c.copy(n < 0.5 ? dirt : dirtDark);
-      else if (r < BEACH_START - 3 && h > 15.5 + n * 2) c.copy(snow);
-      else if (r < BEACH_START - 3 && (slope > 0.75 || h > 11)) c.copy(n < 0.5 ? rock : rockDark);
-      else if (r < BEACH_START - 3 && h > 4) c.copy(n < 0.5 ? dryGrass : grassB);
-      else if (r < BEACH_START - 3) c.copy(n < 0.33 ? grassA : n < 0.66 ? grassB : grassC);
-      else if (r < BEACH_START + 14) c.copy(sand).lerp(wetSand, n * 0.25);
+      else if (er < BEACH_START - 3 && h > 15.5 + n * 2) c.copy(snow);
+      else if (er < BEACH_START - 3 && (slope > 0.75 || h > 11)) c.copy(n < 0.5 ? rock : rockDark);
+      else if (er < BEACH_START - 3 && h > 4) c.copy(n < 0.5 ? dryGrass : grassB);
+      else if (er < BEACH_START - 3) c.copy(n < 0.33 ? grassA : n < 0.66 ? grassB : grassC);
+      else if (er < BEACH_START + 14) c.copy(sand).lerp(wetSand, n * 0.25);
       else c.copy(wetSand).multiplyScalar(0.85 + n * 0.1);
       for (let k = 0; k < 3; k++) colors.set([c.r, c.g, c.b], (t + k) * 3);
     }
@@ -239,13 +255,16 @@ const asphaltRingMat = new MeshStandardMaterial({ color: "#4b4656", roughness: 0
 function TerrainColliders() {
   const hf = useMemo(() => heightfieldData(), []);
   const walls = useMemo(() => {
-    const n = 48;
-    const r = ISLAND_RADIUS + 3;
-    const half = (Math.PI * r) / n + 0.5;
-    return Array.from({ length: n }, (_, i) => {
-      const a = (i / n) * Math.PI * 2;
-      return { pos: [Math.cos(a) * r, 3, Math.sin(a) * r] as [number, number, number], yaw: -a, half };
-    });
+    // Círculo de la isla y círculo de la sierra; cada tramo se omite si cae en tierra del otro.
+    const ring = (cx: number, cz: number, r: number, n: number) => {
+      const half = (Math.PI * r) / n + 0.5;
+      return Array.from({ length: n }, (_, i) => {
+        const a = (i / n) * Math.PI * 2;
+        return { pos: [cx + Math.cos(a) * r, 3, cz + Math.sin(a) * r] as [number, number, number], yaw: -a, half };
+      });
+    };
+    const coast = BEACH_START + 7;
+    return [...ring(0, 0, ISLAND_RADIUS + 3, 60), ...ring(SIERRA.center[0], SIERRA.center[1], SIERRA.radius + 5, 40)].filter((w) => effectiveRadius(w.pos[0], w.pos[2]) > coast - 3);
   }, []);
 
   return (

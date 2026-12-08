@@ -3,12 +3,15 @@
 import { routeState } from "@/lib/route";
 import { useEffect, useRef } from "react";
 import { carState } from "@/lib/carState";
-import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, TRAIL, ZONES } from "@/lib/world";
+import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, RIVER, SIERRA, SIERRA_ROAD, SIERRA_TRAIL, SUMMIT, TRAIL, ZONES } from "@/lib/world";
 import { useGame } from "@/store/useGame";
 import { MISSION, useProgress } from "@/store/useProgress";
 
 const DEFAULT_SIZE = 168;
 const WORLD = ISLAND_RADIUS + 12;
+/** Centro del minimapa: la isla, o desplazado hacia la sierra cuando el coche está allí. */
+const view = { x: 0, z: 0 };
+const SIERRA_VIEW = [SIERRA.center[0] * 0.55, SIERRA.center[1] * 0.55] as const;
 
 /** Minimapa (norte arriba): zonas, carreteras y el coche. Clic en una zona para ir. */
 export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
@@ -25,8 +28,8 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
     if (!ctx) return;
     ctx.scale(dpr, dpr);
     const k = SIZE / 2 / WORLD;
-    const X = (x: number) => SIZE / 2 + x * k;
-    const Y = (z: number) => SIZE / 2 + z * k;
+    const X = (x: number) => SIZE / 2 + (x - view.x) * k;
+    const Y = (z: number) => SIZE / 2 + (z - view.z) * k;
 
     let raf = 0;
     let last = 0;
@@ -35,24 +38,57 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
       if (t - last < 66) return; // ~15 fps es suficiente
       last = t;
       ctx.clearRect(0, 0, SIZE, SIZE);
+      // Se desplaza suavemente hacia la sierra si el coche anda por allí.
+      const inSierra = Math.hypot(carState.position.x - SIERRA.center[0], carState.position.z - SIERRA.center[1]) < SIERRA.radius + 20 && Math.hypot(carState.position.x, carState.position.z) > RING_RADIUS + 25;
+      view.x += ((inSierra ? SIERRA_VIEW[0] : 0) - view.x) * 0.12;
+      view.z += ((inSierra ? SIERRA_VIEW[1] : 0) - view.z) * 0.12;
       // Mar e isla
       ctx.fillStyle = "#2fb7d6";
       ctx.beginPath();
       ctx.arc(SIZE / 2, SIZE / 2, SIZE / 2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = "#f3d9a4";
+      ctx.save();
       ctx.beginPath();
-      ctx.arc(SIZE / 2, SIZE / 2, ISLAND_RADIUS * k + 3, 0, Math.PI * 2);
+      ctx.arc(SIZE / 2, SIZE / 2, SIZE / 2, 0, Math.PI * 2);
+      ctx.clip();
+      for (const [fill, extra] of [["#f3d9a4", 3], ["#86cf60", 0]] as const) {
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.arc(X(0), Y(0), ISLAND_RADIUS * k + extra, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(X(SIERRA.center[0]), Y(SIERRA.center[1]), SIERRA.radius * k + extra, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Sierra: monte (más oscuro), río, carretera, camino y cumbre.
+      ctx.fillStyle = "#6fa651";
+      ctx.beginPath();
+      ctx.arc(X(SIERRA.center[0]), Y(SIERRA.center[1]), (SIERRA.radius - 14) * k, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = "#86cf60";
+      const line = (pts: number[][], color: string, width: number, dash?: number[]) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.setLineDash(dash ?? []);
+        ctx.beginPath();
+        pts.forEach((p, i) => (i ? ctx.lineTo(X(p[0]!), Y(p[1]!)) : ctx.moveTo(X(p[0]!), Y(p[1]!))));
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+      line(RIVER.points, "#2fb7d6", 2.5);
+      line(SIERRA_ROAD.points, "#4b4656", 3);
+      line(SIERRA_TRAIL.points, "#a47a4c", 2.5, [4, 3]);
+      ctx.fillStyle = "#ffffff";
       ctx.beginPath();
-      ctx.arc(SIZE / 2, SIZE / 2, ISLAND_RADIUS * k, 0, Math.PI * 2);
+      ctx.moveTo(X(SUMMIT.position[0]), Y(SUMMIT.position[1]) - 6);
+      ctx.lineTo(X(SUMMIT.position[0]) + 5.5, Y(SUMMIT.position[1]) + 4);
+      ctx.lineTo(X(SUMMIT.position[0]) - 5.5, Y(SUMMIT.position[1]) + 4);
+      ctx.closePath();
       ctx.fill();
       // Carreteras
       ctx.strokeStyle = "#4b4656";
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(SIZE / 2, SIZE / 2, RING_RADIUS * k, 0, Math.PI * 2);
+      ctx.arc(X(0), Y(0), RING_RADIUS * k, 0, Math.PI * 2);
       ctx.stroke();
       for (const r of RADIAL_ROADS) {
         ctx.beginPath();
@@ -62,7 +98,7 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
       }
       ctx.fillStyle = "#efe1cc";
       ctx.beginPath();
-      ctx.arc(SIZE / 2, SIZE / 2, PLAZA_RADIUS * k, 0, Math.PI * 2);
+      ctx.arc(X(0), Y(0), PLAZA_RADIUS * k, 0, Math.PI * 2);
       ctx.fill();
       // Camino de tierra y mirador.
       ctx.strokeStyle = "#a47a4c";
@@ -138,6 +174,7 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      ctx.restore();
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
@@ -146,8 +183,8 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
   const onClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const k = SIZE / 2 / WORLD;
-    const wx = (e.clientX - rect.left - SIZE / 2) / k;
-    const wz = (e.clientY - rect.top - SIZE / 2) / k;
+    const wx = (e.clientX - rect.left - SIZE / 2) / k + view.x;
+    const wz = (e.clientY - rect.top - SIZE / 2) / k + view.z;
     const hit = ZONES.find((z) => Math.hypot(z.position[0] - wx, z.position[1] - wz) < 20);
     if (hit) useGame.getState().teleport(hit.id);
   };

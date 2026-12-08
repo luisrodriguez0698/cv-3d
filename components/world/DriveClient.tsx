@@ -17,9 +17,9 @@ import * as worldLayout from "@/lib/world";
 import * as zonesLayout from "@/lib/zones";
 import * as terrain from "@/lib/terrain";
 import { ensureCanvasFont } from "@/lib/canvasTexture";
-import { cameraControl, recenterCamera } from "@/lib/cameraControl";
+import { cameraControl, recenterCamera, toggleCockpit } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
-import { cycleTimeOfDay, cycleUnderglow, toggleEngine, toggleHazards, toggleLights, toggleRain } from "@/lib/vehicle";
+import { cycleTimeOfDay, cycleUnderglow, toggleEngine, cycleDriveMode, shift, toggleBlinker, toggleHazards, toggleLights, toggleTransmission, toggleRain } from "@/lib/vehicle";
 import { useProgress } from "@/store/useProgress";
 import { TOKENS } from "@/lib/tokens";
 import { skidDebug } from "@/lib/fxState";
@@ -29,6 +29,8 @@ import { resetTourRequest } from "@/components/ui/Intro";
 import { useTour } from "@/store/useTour";
 import { useRally } from "@/store/useRally";
 import { wildlifeDebug } from "@/components/world/Wildlife";
+import { drivetrain } from "@/lib/drivetrain";
+import { trafficDebug } from "@/lib/traffic";
 
 // El mundo 3D solo existe en el navegador (WebGL + WASM): sin SSR.
 const Experience = dynamic(() => import("./Experience"), { ssr: false });
@@ -52,12 +54,12 @@ export default function DriveClient() {
     useRally.getState().cancel();
     // La intro se omite en pruebas (?debug, salvo ?intro) o con ?nointro.
     const skipIntro = params.has("nointro") || (params.has("debug") && !params.has("intro"));
-    useGame.setState({ intro: skipIntro ? "done" : "pending", quality: detectQuality(), phase: "loading", openPanel: null, photoMode: false, teleportTo: null, engineOn: true, engineReadyAt: 0, lightsOn: useGame.getState().timeOfDay === 2, hazards: false, underglow: useGame.getState().timeOfDay === 2 ? 1 : 0, demo: null, demoReturnPanel: null, raining: false });
+    useGame.setState({ intro: skipIntro ? "done" : "pending", quality: detectQuality(), phase: "loading", openPanel: null, photoMode: false, teleportTo: null, engineOn: true, engineReadyAt: 0, lightsOn: useGame.getState().timeOfDay === 2, hazards: false, blinker: 0, underglow: useGame.getState().timeOfDay === 2 ? 1 : 0, demo: null, demoReturnPanel: null, raining: false });
     // La fuente de los carteles debe estar cargada antes de dibujar las texturas.
     void ensureCanvasFont().then(() => setReady(true));
     // Herramientas de prueba: /drive?debug expone el estado en window.__cv.
     if (new URLSearchParams(window.location.search).has("debug")) {
-      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl };
+      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug };
     }
   }, []);
 
@@ -70,6 +72,13 @@ export default function DriveClient() {
     if (code === "KeyI" && game.phase === "playing") toggleEngine();
     if (code === "KeyL" && game.phase === "playing") toggleLights();
     if (code === "KeyQ" && game.phase === "playing") toggleHazards();
+    if (code === "KeyZ" && game.phase === "playing") toggleBlinker(1);
+    if (code === "KeyX" && game.phase === "playing") toggleBlinker(-1);
+    if (code === "KeyV" && game.phase === "playing" && !game.photoMode) toggleCockpit();
+    if ((code === "ShiftLeft" || code === "ShiftRight") && game.phase === "playing" && !game.openPanel) shift(1);
+    if (code === "KeyF" && game.phase === "playing" && !game.openPanel) shift(-1);
+    if (code === "KeyG" && game.phase === "playing") cycleDriveMode();
+    if (code === "KeyK" && game.phase === "playing") toggleTransmission();
     if (code === "KeyN" && game.phase === "playing") cycleTimeOfDay();
     if (code === "KeyU" && game.phase === "playing") cycleUnderglow();
     if (code === "KeyT" && game.phase === "playing") toggleRain();

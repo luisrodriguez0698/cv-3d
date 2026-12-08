@@ -40,7 +40,9 @@ const STEPS = [
   { keys: ["E"], text: "Ver la información de lo que tienes cerca" },
   { keys: ["R"], text: "Enderezar el coche si vuelcas" },
   { keys: ["🖱️", "C"], text: "Arrastra para mover la cámara · C para centrarla" },
-  { keys: ["I", "L", "Q"], text: "Motor, luces e intermitentes (las direccionales se activan solas al girar)" },
+  { keys: ["I", "L", "Q"], text: "Motor, luces e intermitentes de emergencia" },
+  { keys: ["Z", "X", "V"], text: "Direccional izquierda / derecha y vista desde el asiento" },
+  { keys: ["G", "K"], text: "Tracción 2H / 4H / 4L (para lodo y cuestas) · caja automática o estándar (Shift / F)" },
   { keys: ["N", "U", "T"], text: "Día / noche · luz neón · lluvia" },
   { keys: ["🎯"], text: "Sigue la flecha: recorre mi CV, busca 10 tokens </> y logros" },
 ];
@@ -52,6 +54,8 @@ const TOUCH_STEPS = [
   { keys: ["Derrape"], text: "Freno de mano para derrapar" },
   { keys: ["👆"], text: "Toca el aviso para ver la información" },
   { keys: ["R"], text: "Enderezar el coche si vuelcas" },
+  { keys: ["⬅", "🎥", "➡"], text: "Direccionales y vista desde el asiento" },
+  { keys: ["4H", "AT"], text: "En el menú: tracción 2H/4H/4L y caja automática o estándar (+ / −)" },
   { keys: ["☰"], text: "Menú: zonas, luces, día / noche, lluvia, misión" },
 ];
 

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { ZoneId } from "@/lib/world";
 import type { SkillCategory } from "@/data/cv";
 import type { TimeOfDay } from "@/lib/environment";
+import type { DriveMode, Transmission } from "@/lib/drivetrain";
 
 export interface SkillToast {
   id: number;
@@ -33,7 +34,7 @@ interface GameState {
   /** Panel abierto: mientras no sea null el coche queda detenido. */
   openPanel: string | null;
   /** Petición pendiente de teletransporte (la consume el coche). */
-  teleportTo: ZoneId | "spawn" | "rally" | null;
+  teleportTo: ZoneId | "spawn" | "rally" | "sierra" | null;
   upsideDown: boolean;
   health: number;
   destroyed: boolean;
@@ -48,6 +49,16 @@ interface GameState {
   /** Luces intermitentes de emergencia (las cuatro direccionales a la vez). */
   hazards: boolean;
   setHazards: (on: boolean) => void;
+  /** Direccional manual: 1 = izquierda, -1 = derecha, 0 = apagada. */
+  blinker: -1 | 0 | 1;
+  setBlinker: (b: -1 | 0 | 1) => void;
+  /** Caja automática o estándar (manual). */
+  transmission: Transmission;
+  /** Tracción: 2H (trasera), 4H (4x4) o 4L (4x4 con reductora). */
+  driveMode: DriveMode;
+  /** Aviso corto en pantalla ("Detente para meter 4L", "¡Te pasaste el alto!"…). */
+  notice: { id: number; text: string } | null;
+  showNotice: (text: string, ms?: number) => void;
   /** Modo foto: sin interfaz, coche quieto y cámara libre. */
   photoMode: boolean;
   setPhotoMode: (on: boolean) => void;
@@ -65,7 +76,7 @@ interface GameState {
   setCurrentZone: (z: ZoneId | null) => void;
   setSpeed: (kmh: number) => void;
   setOpenPanel: (id: string | null) => void;
-  teleport: (to: ZoneId | "spawn" | "rally") => void;
+  teleport: (to: ZoneId | "spawn" | "rally" | "sierra") => void;
   clearTeleport: () => void;
   setUpsideDown: (v: boolean) => void;
   setHealth: (health: number, destroyed: boolean) => void;
@@ -101,6 +112,16 @@ export const useGame = create<GameState>()((set) => ({
   lightsOn: false,
   hazards: false,
   setHazards: (hazards) => set({ hazards }),
+  blinker: 0,
+  setBlinker: (blinker) => set({ blinker }),
+  transmission: "auto",
+  driveMode: "4H",
+  notice: null,
+  showNotice: (text, ms = 2400) => {
+    const id = toastId++;
+    set({ notice: { id, text } });
+    setTimeout(() => set((s) => (s.notice?.id === id ? { notice: null } : s)), ms);
+  },
   photoMode: false,
   setPhotoMode: (photoMode) => set({ photoMode, ...(photoMode ? { openPanel: null } : {}) }),
   underglow: 0,

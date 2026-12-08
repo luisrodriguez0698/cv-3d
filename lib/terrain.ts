@@ -3,10 +3,11 @@
  * Carreteras, plaza, zonas, rampas y objetos quedan planos (con transición suave).
  * La MISMA función alimenta la malla visual y la física (heightfield), así coinciden.
  */
-import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RAMPS, RING_RADIUS, ROAD_WIDTH, TRAIL, ZONES, ZONE_PAD_RADIUS, PROP_SPOTS, CREEK, creekDistance, trailDistance } from "@/lib/world";
+import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RAMPS, RING_RADIUS, ROAD_WIDTH, TRAIL, ZONES, ZONE_PAD_RADIUS, PROP_SPOTS, CREEK, creekDistance, trailDistance, mudAt, SIERRA, SIERRA_ROAD, SIERRA_PLAZA, SIERRA_TRAIL, SUMMIT, polyNearest, riverNearest } from "@/lib/world";
 
-export const TERRAIN_SIZE = 380;
-export const TERRAIN_SEGMENTS = 150;
+/** Cubre la isla y la sierra del suroeste (≈2.8 m por celda). */
+export const TERRAIN_SIZE = 530;
+export const TERRAIN_SEGMENTS = 190;
 export const BEACH_START = ISLAND_RADIUS - 2;
 
 // ── Ruido determinista ─────────────────────────────────────────
@@ -71,6 +72,22 @@ function flatDistance(x: number, z: number) {
   return d;
 }
 
+/** Mínimo suave (redondea la unión entre la isla y la sierra). */
+function smin(a: number, b: number, k: number) {
+  const h = Math.max(0, Math.min(1, 0.5 + (0.5 * (b - a)) / k));
+  return b + (a - b) * h - k * h * (1 - h);
+}
+
+/**
+ * "Radio efectivo": distancia al centro como si la tierra fuera solo la isla redonda. Dentro de
+ * la sierra se mide respecto a su propio círculo, así playa y costa siguen la forma de la península.
+ */
+export function effectiveRadius(x: number, z: number) {
+  const r = Math.hypot(x, z);
+  const dc = Math.hypot(x - SIERRA.center[0], z - SIERRA.center[1]);
+  return smin(r, ISLAND_RADIUS - SIERRA.radius + dc, 18);
+}
+
 /** Altura de colinas y montañas (sin la playa). */
 function reliefAt(x: number, z: number) {
   const r = Math.hypot(x, z);
@@ -80,9 +97,12 @@ function reliefAt(x: number, z: number) {
   const hills = Math.max(0, fbm(x * 0.016 + 3.1, z * 0.016 - 7.4) - 0.3) * 17;
   // Cordillera hacia el borde de la isla (los valles de las zonas quedan planos por la máscara).
   const ridge = smoothstep(104, 132, r) * (9 + fbm(x * 0.028 + 11, z * 0.028 + 5) * 16);
+  // Sierra: picos más altos (con nieve) en la península.
+  const dc = Math.hypot(x - SIERRA.center[0], z - SIERRA.center[1]);
+  const sierra = dc < SIERRA.radius ? (1 - smoothstep(SIERRA.radius - 30, SIERRA.radius - 6, dc)) * Math.max(0, fbm(x * 0.021 + 7.7, z * 0.021 - 3.3) - 0.32) * 48 : 0;
   // Se suaviza al llegar a la playa.
-  const shore = 1 - smoothstep(136, BEACH_START, r);
-  return (hills + ridge) * mask * shore;
+  const shore = 1 - smoothstep(136, BEACH_START, effectiveRadius(x, z));
+  return (hills + ridge + sierra) * mask * shore;
 }
 
 /** Altura del mirador: la de la cima natural. */
@@ -136,19 +156,54 @@ function carveCreek(x: number, z: number, h: number) {
 
 /** Altura del agua en (x, z) si el punto está sobre el arroyo o la laguna; null si no. */
 export function waterAt(x: number, z: number): number | null {
+  if (Math.hypot(x - SIERRA.center[0], z - SIERRA.center[1]) < SIERRA.radius + 26) {
+    const rv = riverNearest(x, z);
+    return rv.d < rv.bed + 1.6 ? rv.water : null;
+  }
   if (x < CREEK_BOX.x0 || x > CREEK_BOX.x1 || z < CREEK_BOX.z0 || z > CREEK_BOX.z1) return null;
   const { d, cx, cz } = creekDistance(x, z);
   if (d > CREEK.bed + 1.6) return null;
   return reliefAt(cx, cz) - WATER_BELOW_BANK;
 }
 
+/**
+ * Sierra: carretera (con puerto), explanada, camino de tierra a la cumbre y el cañón del río.
+ * El río se talla al final: corta la carretera y el camino, y los puentes salvan el hueco.
+ */
+function carveSierra(x: number, z: number, h: number) {
+  if (Math.hypot(x - SIERRA.center[0], z - SIERRA.center[1]) > SIERRA.radius + 26) return h;
+  const road = polyNearest(SIERRA_ROAD.points, x, z);
+  const rh = SIERRA_ROAD.width / 2;
+  if (road.d < rh + 9) h += (road.v[0]! - h) * (1 - smoothstep(rh + 0.5, rh + 9, road.d));
+  const dp = Math.hypot(x - SIERRA_PLAZA.position[0], z - SIERRA_PLAZA.position[1]);
+  if (dp < SIERRA_PLAZA.radius + 7) h += (6.5 - h) * (1 - smoothstep(SIERRA_PLAZA.radius, SIERRA_PLAZA.radius + 7, dp));
+  const trail = polyNearest(SIERRA_TRAIL.points, x, z);
+  const th = SIERRA_TRAIL.width / 2;
+  if (trail.d < th + 7) h += (trail.v[0]! - h) * (1 - smoothstep(th + 0.3, th + 7, trail.d));
+  const ds = Math.hypot(x - SUMMIT.position[0], z - SUMMIT.position[1]);
+  if (ds < SUMMIT.radius + 7) h += (SUMMIT.height - h) * (1 - smoothstep(SUMMIT.radius, SUMMIT.radius + 7, ds));
+  const rv = riverNearest(x, z);
+  if (rv.d < rv.bed + rv.bank) {
+    const inner = rv.d < rv.bed ? rv.water - 1.0 + (rv.d / rv.bed) * 0.5 : rv.water + 0.5;
+    const w = 1 - smoothstep(rv.bed, rv.bed + rv.bank, rv.d);
+    h = Math.min(h, h + (inner - h) * w);
+  }
+  return h;
+}
+
+/** Hundimiento de los lodazales (m). */
+const MUD_DEPTH = 0.4;
+
 /** Altura final del terreno en (x, z). */
 export function heightAt(x: number, z: number) {
   const r = Math.hypot(x, z);
-  const relief = carveCreek(x, z, carveTrail(x, z, reliefAt(x, z)));
-  if (r < BEACH_START) return relief;
+  const er = r < 100 ? r : effectiveRadius(x, z);
+  let relief = carveCreek(x, z, carveTrail(x, z, reliefAt(x, z)));
+  if (r > 100) relief = carveSierra(x, z, relief);
+  relief -= mudAt(x, z) * MUD_DEPTH;
+  if (er < BEACH_START) return relief;
   const wobble = Math.sin(x * 0.07) * Math.cos(z * 0.06) * 0.6;
-  return Math.max(-(r - BEACH_START) * 0.22 + wobble * Math.min(1, (r - BEACH_START) / 10), -7) + relief;
+  return Math.max(-(er - BEACH_START) * 0.22 + wobble * Math.min(1, (er - BEACH_START) / 10), -7) + relief;
 }
 
 /**

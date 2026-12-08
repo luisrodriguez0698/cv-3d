@@ -194,6 +194,174 @@ export function creekDistance(x: number, z: number): { d: number; cx: number; cz
   return { d: best, cx, cz };
 }
 
+// ── Sierra (península montañosa al suroeste) ────────────────────
+
+/**
+ * Coordenadas locales de la sierra: `s` = distancia desde el centro de la isla en la dirección
+ * SIERRA_ANGLE (hacia fuera) y `t` = desplazamiento lateral.
+ */
+export const SIERRA_ANGLE = 148;
+const SA = (SIERRA_ANGLE * Math.PI) / 180;
+const SU: [number, number] = [Math.cos(SA), Math.sin(SA)];
+const SV: [number, number] = [-Math.sin(SA), Math.cos(SA)];
+/** Punto del mundo a partir de coordenadas (s, t) de la sierra. */
+export const sierraPoint = (s: number, t: number): [number, number] => [SU[0] * s + SV[0] * t, SU[1] * s + SV[1] * t];
+
+/** La península: un círculo de tierra pegado a la isla (se unen con una curva suave). */
+export const SIERRA = { center: sierraPoint(185, 0), radius: 72 };
+
+/** Punto de una polilínea con atributos: [x, z, ...valores]. */
+export type PolyPoint = number[];
+
+/** Punto más cercano de una polilínea: distancia, avance acumulado y valores interpolados. */
+export function polyNearest(points: PolyPoint[], x: number, z: number): { d: number; s: number; v: number[]; dir: [number, number] } {
+  let best = Infinity;
+  let bestS = 0;
+  let bi = 1;
+  let bt = 0;
+  let acc = 0;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]!;
+    const b = points[i]!;
+    const abx = b[0]! - a[0]!;
+    const abz = b[1]! - a[1]!;
+    const len2 = abx * abx + abz * abz;
+    const t = Math.max(0, Math.min(1, ((x - a[0]!) * abx + (z - a[1]!) * abz) / len2));
+    const d = Math.hypot(x - (a[0]! + abx * t), z - (a[1]! + abz * t));
+    const len = Math.sqrt(len2);
+    if (d < best) {
+      best = d;
+      bestS = acc + t * len;
+      bi = i;
+      bt = t;
+    }
+    acc += len;
+  }
+  const a = points[bi - 1]!;
+  const b = points[bi]!;
+  const v: number[] = [];
+  for (let k = 2; k < a.length; k++) v.push(a[k]! + (b[k]! - a[k]!) * bt);
+  const l = Math.hypot(b[0]! - a[0]!, b[1]! - a[1]!) || 1;
+  return { d: best, s: bestS, v, dir: [(b[0]! - a[0]!) / l, (b[1]! - a[1]!) / l] };
+}
+
+/** Polilínea en coordenadas de la sierra → mundo (conserva los valores extra). */
+const sierraPoly = (pts: number[][]): PolyPoint[] => pts.map(([s, t, ...rest]) => [...sierraPoint(s!, t!), ...rest]);
+
+/** Carretera asfaltada de la sierra: [x, z, altura]. Sube a un puerto y cruza el cañón por el puente. */
+export const SIERRA_ROAD = {
+  points: sierraPoly([
+    [97, 0, 0],
+    [112, 0, 1.5],
+    [126, 0, 4],
+    [140, 0, 6],
+    [160, 0, 6],
+    [180, 0, 6],
+    [200, 0, 6],
+    [210, 0, 6.5],
+  ]),
+  width: 9,
+};
+/** Explanada al final de la carretera (mirador del cañón). */
+export const SIERRA_PLAZA = { position: sierraPoint(214, 0), radius: 9 };
+
+/** Camino de tierra: sale de la carretera, cruza el río por el puente de madera y trepa a la cumbre (4L). */
+export const SIERRA_TRAIL = {
+  points: sierraPoly([
+    [146, 0, 6],
+    [152, -14, 5],
+    [162, -28, 3.6],
+    [176, -38, 2.9],
+    [186, -41, 2.9],
+    [204, -45, 2.9],
+    [214, -45, 4],
+    [228, -42, 9],
+    [238, -31, 14],
+    [238, -17, 19],
+    [229, -10, 23],
+  ]),
+  width: 6,
+};
+/** Cumbre de la sierra (final del camino de tierra). */
+export const SUMMIT = { position: sierraPoint(226, -9), radius: 7, height: 23 };
+
+/**
+ * Río: [x, z, nivel del agua, media anchura del cauce, ancho de los taludes].
+ * Nace en la sierra, pasa bajo el puente de concreto (cañón) y bajo el de madera, y desemboca en el mar.
+ */
+export const RIVER = {
+  points: sierraPoly([
+    [228, 50, 4.6, 2.2, 7],
+    [206, 32, 3.8, 3, 9],
+    [186, 14, 2, 4, 11],
+    [180, 0, 1, 4, 12],
+    [183, -20, 0.7, 4, 10],
+    [195, -43, 0.45, 3, 6],
+    [205, -62, 0, 3.5, 7],
+    [213, -86, -1.2, 4, 8],
+  ]),
+};
+
+export interface Bridge {
+  kind: "concrete" | "wood";
+  from: [number, number];
+  to: [number, number];
+  /** Altura de la superficie del tablero. */
+  deck: number;
+  width: number;
+}
+export const BRIDGES: Bridge[] = [
+  { kind: "concrete", from: sierraPoint(160, 0), to: sierraPoint(200, 0), deck: 6.05, width: 10 },
+  { kind: "wood", from: sierraPoint(184, -40.5), to: sierraPoint(206, -45.4), deck: 2.95, width: 5.5 },
+];
+
+/** Lodazal en el camino de tierra, justo antes de la subida (pide 4x4). */
+const TRAIL_MUD = sierraPoint(220, -44.5);
+
+/** Aparición en la entrada de la sierra (en la carretera, mirando hacia el puerto). */
+export const SIERRA_SPAWN = { position: [...sierraPoint(112, 0)] as [number, number], yaw: Math.atan2(SU[0], SU[1]) };
+
+/** ¿Está el punto en la carretera asfaltada de la sierra (o su explanada)? */
+export function onSierraRoad(x: number, z: number, margin = 0) {
+  if (Math.hypot(x - SIERRA_PLAZA.position[0], z - SIERRA_PLAZA.position[1]) < SIERRA_PLAZA.radius + margin) return true;
+  return polyNearest(SIERRA_ROAD.points, x, z).d < SIERRA_ROAD.width / 2 + margin;
+}
+
+/** Distancia al centro del río (con nivel del agua, cauce y taludes interpolados). */
+export function riverNearest(x: number, z: number) {
+  const n = polyNearest(RIVER.points, x, z);
+  return { d: n.d, water: n.v[0]!, bed: n.v[1]!, bank: n.v[2]! };
+}
+
+// ── Lodazales ───────────────────────────────────────────────────
+
+/**
+ * Charcos de lodo en prados planos, fuera de carreteras y de la ruta del rally.
+ * En 2H uno se queda atascado; en 4H se sale despacio y en 4L sin problema.
+ */
+export const MUD_PITS: { position: [number, number]; radius: number }[] = [
+  { position: [40, 0], radius: 7 },
+  { position: [-39, 39], radius: 8 },
+  { position: [-53, -14], radius: 6.5 },
+  { position: [-68, 18], radius: 6 },
+  { position: TRAIL_MUD, radius: 6 },
+];
+
+const smooth01 = (t: number) => {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * (3 - 2 * x);
+};
+
+/** Cuánto lodo hay en (x, z): 1 en el centro de un lodazal, 0 fuera (borde suave). */
+export function mudAt(x: number, z: number): number {
+  let m = 0;
+  for (const p of MUD_PITS) {
+    const d = Math.hypot(x - p.position[0], z - p.position[1]) / p.radius;
+    if (d < 1) m = Math.max(m, 1 - smooth01((d - 0.55) / 0.45));
+  }
+  return m;
+}
+
 // ── Rally contrarreloj ──────────────────────────────────────────
 
 /**
@@ -339,6 +507,15 @@ export function isFreeSpot(x: number, z: number, margin = 0): boolean {
   if (trailDistance(x, z).d < TRAIL.width / 2 + 3 + margin) return false;
   if (Math.hypot(x - LOOKOUT.position[0], z - LOOKOUT.position[1]) < LOOKOUT.radius + 4 + margin) return false;
   if (creekDistance(x, z).d < CREEK.bank + 2 + margin) return false;
+  for (const p of MUD_PITS) if (Math.hypot(x - p.position[0], z - p.position[1]) < p.radius + 3 + margin) return false;
+  // Sierra: carretera, camino, río, puentes y cumbre.
+  if (Math.hypot(x - SIERRA.center[0], z - SIERRA.center[1]) < SIERRA.radius + 10) {
+    if (onSierraRoad(x, z, 4 + margin)) return false;
+    if (polyNearest(SIERRA_TRAIL.points, x, z).d < SIERRA_TRAIL.width / 2 + 3 + margin) return false;
+    const rv = riverNearest(x, z);
+    if (rv.d < rv.bed + 2 + margin) return false;
+    if (Math.hypot(x - SUMMIT.position[0], z - SUMMIT.position[1]) < SUMMIT.radius + 3 + margin) return false;
+  }
   // Sin árboles en los arcos del rally.
   for (const c of RALLY.checkpoints) if (Math.hypot(x - c[0], z - c[1]) < 10 + margin) return false;
   return true;
@@ -350,5 +527,6 @@ export function isOnRoad(x: number, z: number): boolean {
   if (r < PLAZA_RADIUS) return true;
   if (Math.abs(r - RING_RADIUS) < ROAD_WIDTH / 2 + 0.3) return true;
   for (const road of RADIAL_ROADS) if (distToSegment(x, z, road) < ROAD_WIDTH / 2 + 0.3) return true;
+  if (r > RING_RADIUS && r < 240 && onSierraRoad(x, z, 0.3)) return true;
   return false;
 }

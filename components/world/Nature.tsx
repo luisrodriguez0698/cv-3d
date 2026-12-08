@@ -19,11 +19,11 @@ import {
   MeshStandardMaterial,
   Object3D,
 } from "three";
-import { ISLAND_RADIUS, LAMPS, isFreeSpot, seededRandom } from "@/lib/world";
+import { ISLAND_RADIUS, LAMPS, SIERRA, isFreeSpot, seededRandom } from "@/lib/world";
 import { carState } from "@/lib/carState";
 import { envState } from "@/lib/environment";
 import { glowTexture } from "@/lib/canvasTexture";
-import { heightAt } from "@/lib/terrain";
+import { BEACH_START, effectiveRadius, heightAt } from "@/lib/terrain";
 import { emitParticles } from "./fx/Particles";
 import { useGame, type Quality } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
@@ -89,6 +89,22 @@ export function useTrees(): TreeData[] {
       const pick = rand();
       const color = new Color(TREE_COLORS[pick < 0.8 ? Math.floor(rand() * 3) : 3 + Math.floor(rand() * 3)]);
       out.push({ index: out.length, x, y: heightAt(x, z), z, s: 0.8 + rand() * 0.7, kind: rand() < 0.55 ? 0 : 1, color });
+    }
+    // Bosque de la sierra (más pinos).
+    const extra = Math.round(target * 0.35);
+    const start = out.length;
+    guard = 0;
+    while (out.length < start + extra && guard++ < 20000) {
+      const a = rand() * Math.PI * 2;
+      const r = Math.sqrt(rand()) * (SIERRA.radius - 6);
+      const x = SIERRA.center[0] + Math.cos(a) * r;
+      const z = SIERRA.center[1] + Math.sin(a) * r;
+      if (Math.hypot(x, z) < ISLAND_RADIUS - 10 || effectiveRadius(x, z) > BEACH_START - 6 || !isFreeSpot(x, z, 1)) continue;
+      const y = heightAt(x, z);
+      if (y > 20) continue; // sin árboles en las cimas nevadas
+      if (out.some((t) => Math.hypot(t.x - x, t.z - z) < 4.5)) continue;
+      const color = new Color(TREE_COLORS[Math.floor(rand() * 3)]).multiplyScalar(0.85);
+      out.push({ index: out.length, x, y, z, s: 0.9 + rand() * 0.8, kind: 0, color });
     }
     return out;
   }, [quality]);

@@ -3,7 +3,7 @@
 import { forwardRef, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { RoundedBox } from "@react-three/drei";
-import { BoxGeometry, CylinderGeometry, Group, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, Quaternion, TorusGeometry, Vector3, type WebGLProgramParametersWithUniforms } from "three";
+import { BoxGeometry, CanvasTexture, CylinderGeometry, SRGBColorSpace, Group, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, Quaternion, TorusGeometry, Vector3, type WebGLProgramParametersWithUniforms } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { carState } from "@/lib/carState";
 
@@ -74,7 +74,10 @@ export function useCarMaterials(color = PAINT_COLOR) {
       // Pintura satinada de 4x4 clásica (menos "deportiva" que el barniz brillante).
       paint: withMud(new MeshPhysicalMaterial({ color, roughness: 0.52, metalness: 0.08, clearcoat: 0.35, clearcoatRoughness: 0.4 })),
       accent: withMud(new MeshPhysicalMaterial({ color: "#f4eee2", roughness: 0.5, clearcoat: 0.3 })),
-      glass: new MeshPhysicalMaterial({ color: "#26384c", roughness: 0.08, metalness: 0.55, clearcoat: 1 }),
+      // Cristal transparente (se ve el interior). Sin depthWrite para no tapar lo que hay detrás.
+      glass: new MeshPhysicalMaterial({ color: GLASS_COLOR, roughness: 0.05, metalness: 0.2, clearcoat: 1, transparent: true, opacity: 0.22, depthWrite: false }),
+      // Cristal estrellado: grietas blancas sobre el tinte.
+      glassCracked: new MeshStandardMaterial({ map: crackTexture(), roughness: 0.2, metalness: 0.1, transparent: true, depthWrite: false }),
       trim: withMud(new MeshStandardMaterial({ color: "#26232b", roughness: 0.8, metalness: 0.1 })),
       steel: withMud(new MeshStandardMaterial({ color: "#4a4852", roughness: 0.45, metalness: 0.7 })),
       chrome: new MeshStandardMaterial({ color: "#d4d7dd", roughness: 0.22, metalness: 0.9 }),
@@ -90,12 +93,73 @@ export function useCarMaterials(color = PAINT_COLOR) {
       tarp: new MeshStandardMaterial({ color: "#e88a3a", roughness: 0.9 }),
       headlight: new MeshStandardMaterial({ color: "#fffbe8", emissive: "#fff2c4", emissiveIntensity: 4, toneMapped: false }),
       taillight: new MeshStandardMaterial({ color: "#ff2d3d", emissive: "#ff1a2e", emissiveIntensity: 1.5, toneMapped: false }),
+      // Interior: forro, tapicería y plásticos.
+      fabric: new MeshStandardMaterial({ color: "#6b655c", roughness: 0.95 }),
+      seat: new MeshStandardMaterial({ color: "#4a3b2e", roughness: 0.85 }),
+      dash: new MeshStandardMaterial({ color: "#2c2a2e", roughness: 0.75 }),
     }),
     [color],
   );
 }
 
 export type CarMaterials = ReturnType<typeof useCarMaterials>;
+
+export const GLASS_COLOR = "#5d7e99";
+
+/** Textura de cristal estrellado: tinte translúcido con grietas radiales y anillos. */
+let crackTex: CanvasTexture | null = null;
+function crackTexture() {
+  if (crackTex) return crackTex;
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "rgba(110,140,165,0.42)";
+  g.fillRect(0, 0, 256, 256);
+  g.strokeStyle = "rgba(255,255,255,0.85)";
+  g.lineCap = "round";
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const cx = 150;
+  const cy = 110;
+  // Grietas radiales quebradas desde el punto de impacto.
+  for (let i = 0; i < 16; i++) {
+    let a = (i / 16) * Math.PI * 2 + rnd() * 0.3;
+    let x = cx;
+    let y = cy;
+    g.lineWidth = 1.6;
+    g.beginPath();
+    g.moveTo(x, y);
+    for (let k = 0; k < 7; k++) {
+      a += (rnd() - 0.5) * 0.5;
+      const step = 14 + rnd() * 26;
+      x += Math.cos(a) * step;
+      y += Math.sin(a) * step;
+      g.lineTo(x, y);
+    }
+    g.stroke();
+  }
+  // Anillos concéntricos irregulares.
+  for (const r of [12, 30, 55]) {
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let i = 0; i <= 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const rr = r * (0.8 + rnd() * 0.4);
+      const x = cx + Math.cos(a) * rr;
+      const y = cy + Math.sin(a) * rr;
+      if (i) g.lineTo(x, y);
+      else g.moveTo(x, y);
+    }
+    g.stroke();
+  }
+  g.fillStyle = "rgba(255,255,255,0.7)";
+  g.beginPath();
+  g.arc(cx, cy, 5, 0, Math.PI * 2);
+  g.fill();
+  crackTex = new CanvasTexture(c);
+  crackTex.colorSpace = SRGBColorSpace;
+  return crackTex;
+}
 
 /** Piezas que pueden soltarse o romperse, y la zona del coche que las afecta. */
 export type PartName =
@@ -126,6 +190,10 @@ export const PARTS: Record<PartName, { region: Region; threshold: number; detach
 };
 
 export type PartRefs = Partial<Record<PartName, Object3D | null>>;
+/** Cristales por zona del coche (se estrellan y se rompen con los golpes en esa zona). */
+export type GlassRefs = Record<Region, Mesh[]>;
+/** Daño acumulado en la zona a partir del cual el cristal se estrella / se rompe. */
+export const GLASS_DAMAGE = { crack: 12, shatter: 30 };
 /** Mallas que se abollan al chocar. */
 export type DentRefs = Mesh[];
 
@@ -133,6 +201,7 @@ interface CarBodyProps {
   m: CarMaterials;
   parts: PartRefs;
   dents: DentRefs;
+  glass: GlassRefs;
 }
 
 // Geometrías compartidas de accesorios.
@@ -160,10 +229,13 @@ export const CABIN_Z = 0.7 - CABIN_LEN / 2;
  * Carrocería cuadrada, techo blanco, faros redondos, cabrestante, portaequipajes con carga,
  * snorkel, antena con banderín y llanta de refacción en la puerta trasera.
  */
-export function CarBody({ m, parts, dents }: CarBodyProps) {
+export function CarBody({ m, parts, dents, glass }: CarBodyProps) {
   const part = (name: PartName) => (el: Object3D | null) => void (parts[name] = el);
   const dent = (el: Mesh | null) => {
     if (el && !dents.includes(el)) dents.push(el);
+  };
+  const pane = (region: Region) => (el: Mesh | null) => {
+    if (el && !glass[region].includes(el)) glass[region].push(el);
   };
   const tubes = useMemo(() => ({ side: tubeGeo(2.3), cross: tubeGeo(1.66), post: tubeGeo(0.16), snorkel: tubeGeo(0.95, 0.06) }), []);
 
@@ -208,8 +280,8 @@ export function CarBody({ m, parts, dents }: CarBodyProps) {
         </mesh>
       ))}
       {/* Bajos y estribos */}
-      <mesh position={[0, -0.06, 0.02]} material={m.trim} castShadow>
-        <boxGeometry args={[1.7, 0.2, 1.45]} />
+      <mesh position={[0, -0.02, 0.02]} material={m.trim} castShadow>
+        <boxGeometry args={[1.7, 0.1, 1.45]} />
       </mesh>
       {[-1.0, 1.0].map((x) => (
         <mesh key={x} position={[x, -0.06, 0.02]} material={m.steel} castShadow>
@@ -248,23 +320,69 @@ export function CarBody({ m, parts, dents }: CarBodyProps) {
         </group>
       ))}
 
-      {/* ── Cabina con ventanas de marco ── */}
-      <RoundedBox ref={dent} args={[1.78, 0.66, CABIN_LEN]} radius={0.05} smoothness={2} position={[0, 1.06, CABIN_Z]} material={m.paint} castShadow />
-      {/* Parabrisas */}
-      <mesh position={[0, 1.07, 0.71]} rotation-x={-0.08} material={m.glass}>
-        <boxGeometry args={[1.56, 0.48, 0.03]} />
+      {/* ── Cabina hueca: marco de lámina, cristales transparentes y el interior a la vista ── */}
+      {/* Cintura (bajo las ventanas) y marco superior, a los lados */}
+      {[-1, 1].map((s) => (
+        <group key={s}>
+          <mesh ref={dent} position={[s * 0.86, 0.815, CABIN_Z]} material={m.paint} castShadow>
+            <boxGeometry args={[0.06, 0.17, CABIN_LEN, 1, 2, 12]} />
+          </mesh>
+          <mesh ref={dent} position={[s * 0.86, 1.35, CABIN_Z]} material={m.paint} castShadow>
+            <boxGeometry args={[0.06, 0.08, CABIN_LEN, 1, 1, 12]} />
+          </mesh>
+          {/* Postes: delantero, central (B) y trasero */}
+          {(
+            [
+              [0.665, 0.07],
+              [-0.085, 0.23],
+              [-1.89, 0.18],
+            ] as const
+          ).map(([z, len]) => (
+            <mesh key={z} ref={dent} position={[s * 0.86, 1.1, z]} material={m.paint} castShadow>
+              <boxGeometry args={[0.06, 0.42, len, 1, 3, 1]} />
+            </mesh>
+          ))}
+          {/* Postes A (a los lados del parabrisas) y esquinas traseras */}
+          <mesh ref={dent} position={[s * 0.835, 1.07, 0.69]} rotation-x={-0.08} material={m.paint} castShadow>
+            <boxGeometry args={[0.11, 0.5, 0.06, 1, 3, 1]} />
+          </mesh>
+          <mesh ref={dent} position={[s * 0.795, 1.1, CABIN_Z - CABIN_LEN / 2 + 0.03]} material={m.paint} castShadow>
+            <boxGeometry args={[0.19, 0.42, 0.06, 1, 3, 1]} />
+          </mesh>
+        </group>
+      ))}
+      {/* Frente (bajo el parabrisas) y parte trasera: abajo y arriba */}
+      <mesh ref={dent} position={[0, 0.8, 0.67]} material={m.paint} castShadow>
+        <boxGeometry args={[1.78, 0.135, 0.06, 8, 1, 1]} />
       </mesh>
-      {/* Ventanas laterales */}
+      <mesh ref={dent} position={[0, 1.35, 0.68]} material={m.paint} castShadow>
+        <boxGeometry args={[1.78, 0.08, 0.06, 8, 1, 1]} />
+      </mesh>
+      <mesh ref={dent} position={[0, 0.815, CABIN_Z - CABIN_LEN / 2 + 0.03]} material={m.paint} castShadow>
+        <boxGeometry args={[1.78, 0.17, 0.06, 8, 2, 1]} />
+      </mesh>
+      <mesh ref={dent} position={[0, 1.35, CABIN_Z - CABIN_LEN / 2 + 0.03]} material={m.paint} castShadow>
+        <boxGeometry args={[1.78, 0.08, 0.06, 8, 1, 1]} />
+      </mesh>
+      {/* Forro del techo (por dentro) */}
+      <mesh position={[0, 1.37, CABIN_Z]} material={m.fabric}>
+        <boxGeometry args={[1.66, 0.015, CABIN_LEN - 0.1]} />
+      </mesh>
+      {/* Parabrisas */}
+      <mesh ref={pane("front")} position={[0, 1.07, 0.71]} rotation-x={-0.08} material={m.glass} renderOrder={3}>
+        <boxGeometry args={[1.56, 0.48, 0.02]} />
+      </mesh>
+      {/* Ventanas laterales (región "left" = lado -X) */}
       {[-1, 1].flatMap((s) =>
         SIDE_WINDOWS.map(([z, len]) => (
-          <mesh key={`${s}${z}`} position={[s * 0.892, 1.1, z]} material={m.glass}>
-            <boxGeometry args={[0.02, 0.42, len]} />
+          <mesh key={`${s}${z}`} ref={pane(s < 0 ? "left" : "right")} position={[s * 0.875, 1.1, z]} material={m.glass} renderOrder={3}>
+            <boxGeometry args={[0.012, 0.42, len]} />
           </mesh>
         )),
       )}
       {/* Ventana trasera */}
-      <mesh position={[0, 1.1, CABIN_Z - CABIN_LEN / 2 - 0.005]} material={m.glass}>
-        <boxGeometry args={[1.4, 0.42, 0.02]} />
+      <mesh ref={pane("rear")} position={[0, 1.1, CABIN_Z - CABIN_LEN / 2 + 0.03]} material={m.glass} renderOrder={3}>
+        <boxGeometry args={[1.4, 0.42, 0.012]} />
       </mesh>
       {/* Techo blanco */}
       <RoundedBox ref={dent} args={[1.86, 0.1, CABIN_LEN + 0.12]} radius={0.04} smoothness={2} position={[0, 1.43, CABIN_Z]} material={m.accent} castShadow />
@@ -461,10 +579,112 @@ export function CarBody({ m, parts, dents }: CarBodyProps) {
         </mesh>
       ))}
 
-      {/* Escape */}
+      {/* Punta del escape */}
       <mesh position={[-0.62, -0.08, -2.08]} rotation={[Math.PI / 2, 0, 0]} material={m.chrome}>
         <cylinderGeometry args={[0.065, 0.065, 0.24, 10]} />
       </mesh>
+
+      <Underside m={m} />
+    </group>
+  );
+}
+
+// ── Bajos: chasis de largueros, escape con silenciador, transfer, cardanes, diferenciales y tanque ──
+
+/** Centro de los diferenciales (fijos al chasis; las flechas a las ruedas las estira Car). */
+export const DIFF_Y = -0.14;
+const rodGeo = new CylinderGeometry(1, 1, 1, 8);
+const _ra = new Vector3();
+const _rb = new Vector3();
+const _Yup = new Vector3(0, 1, 0);
+
+/** Tubo/barra recta entre dos puntos (geometría unitaria escalada). */
+function Rod({ a, b, r, material }: { a: [number, number, number]; b: [number, number, number]; r: number; material: MeshStandardMaterial }) {
+  const t = useMemo(() => {
+    _ra.set(...a);
+    _rb.set(...b);
+    const d = _rb.clone().sub(_ra);
+    const len = d.length();
+    return { pos: _ra.clone().add(_rb).multiplyScalar(0.5), q: new Quaternion().setFromUnitVectors(_Yup, d.normalize()), len };
+  }, [a, b]);
+  return <mesh geometry={rodGeo} material={material} position={t.pos} quaternion={t.q} scale={[r, t.len, r]} castShadow />;
+}
+
+const EXHAUST: [number, number, number][] = [
+  [-0.3, -0.05, 1.15], // múltiple (bajo el motor)
+  [-0.42, -0.22, 0.75],
+  [-0.45, -0.24, -0.25], // entra al silenciador
+];
+const TAILPIPE: [number, number, number][] = [
+  [-0.45, -0.24, -0.95], // sale del silenciador
+  [-0.55, -0.2, -1.55],
+  [-0.62, -0.1, -1.96],
+];
+const TRANSFER: [number, number, number] = [0.05, -0.2, 0.25];
+
+function Underside({ m }: { m: CarMaterials }) {
+  return (
+    <group>
+      {/* Largueros del chasis */}
+      {[-0.56, 0.56].map((x) => (
+        <mesh key={x} position={[x, -0.12, 0]} material={m.trim} castShadow>
+          <boxGeometry args={[0.1, 0.14, 3.9]} />
+        </mesh>
+      ))}
+      {[1.75, -1.75].map((z) => (
+        <mesh key={z} position={[0, -0.12, z]} material={m.trim}>
+          <boxGeometry args={[1.12, 0.1, 0.1]} />
+        </mesh>
+      ))}
+      {/* Cárter del motor y caja de cambios */}
+      <mesh position={[0, -0.16, 1.05]} material={m.steel}>
+        <boxGeometry args={[0.46, 0.18, 0.5]} />
+      </mesh>
+      <mesh position={[0.05, -0.18, 0.62]} rotation-x={Math.PI / 2} material={m.steel}>
+        <cylinderGeometry args={[0.13, 0.17, 0.42, 10]} />
+      </mesh>
+      {/* Caja de transferencia (4x4) */}
+      <mesh position={TRANSFER} material={m.steel} castShadow>
+        <boxGeometry args={[0.3, 0.2, 0.26]} />
+      </mesh>
+      {/* Cardanes a los diferenciales */}
+      <Rod a={TRANSFER} b={[0, DIFF_Y, WHEEL_Z.front - 0.16]} r={0.04} material={m.steel} />
+      <Rod a={TRANSFER} b={[0, DIFF_Y, WHEEL_Z.rear + 0.16]} r={0.045} material={m.steel} />
+      {/* Diferenciales (calabazas) */}
+      {[WHEEL_Z.front, WHEEL_Z.rear].map((z) => (
+        <group key={z} position={[0, DIFF_Y, z]}>
+          <mesh material={m.steel} castShadow>
+            <sphereGeometry args={[0.17, 10, 8]} />
+          </mesh>
+          <mesh position={[0, 0, z > 0 ? 0.13 : -0.13]} rotation-x={Math.PI / 2} material={m.trim}>
+            <cylinderGeometry args={[0.12, 0.12, 0.06, 10]} />
+          </mesh>
+        </group>
+      ))}
+      {/* Escape: tubo, silenciador y cola hasta la punta */}
+      {EXHAUST.slice(1).map((b, i) => (
+        <Rod key={i} a={EXHAUST[i]!} b={b} r={0.04} material={m.steel} />
+      ))}
+      <mesh position={[-0.45, -0.24, -0.6]} rotation-x={Math.PI / 2} material={m.steel} castShadow>
+        <cylinderGeometry args={[0.12, 0.12, 0.72, 12]} />
+      </mesh>
+      {[-0.24, -0.96].map((z) => (
+        <mesh key={z} position={[-0.45, -0.24, z]} rotation-x={Math.PI / 2} material={m.trim}>
+          <cylinderGeometry args={[0.125, 0.125, 0.03, 12]} />
+        </mesh>
+      ))}
+      {TAILPIPE.slice(1).map((b, i) => (
+        <Rod key={i} a={TAILPIPE[i]!} b={b} r={0.04} material={m.steel} />
+      ))}
+      {/* Tanque de gasolina */}
+      <mesh position={[0.42, -0.2, -0.75]} material={m.trim} castShadow>
+        <boxGeometry args={[0.5, 0.2, 0.62]} />
+      </mesh>
+      {[-0.55, -0.95].map((z) => (
+        <mesh key={z} position={[0.42, -0.3, z]} material={m.steel}>
+          <boxGeometry args={[0.54, 0.015, 0.04]} />
+        </mesh>
+      ))}
     </group>
   );
 }

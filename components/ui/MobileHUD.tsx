@@ -108,6 +108,17 @@ function MobileMenu() {
               {z.emoji} {z.name}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              teleport("sierra");
+              close();
+            }}
+            className="rounded-xl px-3 py-2 text-left text-sm font-bold ring-1 ring-ink/10"
+            style={{ borderLeft: "4px solid #6d4527" }}
+          >
+            ⛰️ Sierra
+          </button>
         </div>
 
         <p className="mt-4 mb-2 text-[11px] font-bold tracking-wider text-ink/50 uppercase">Progreso</p>

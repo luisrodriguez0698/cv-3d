@@ -8,7 +8,7 @@ import { interactableById } from "@/lib/zones";
 import Minimap from "./Minimap";
 import SkillToasts from "./SkillToasts";
 import SoundToggle from "./SoundToggle";
-import VehicleToggles, { EngineOffBanner } from "./VehicleToggles";
+import VehicleToggles, { EngineOffBanner, NoticeToast } from "./VehicleToggles";
 import { AchievementToasts, MissionTracker } from "./Progress";
 import { useIsTouch } from "./TouchControls";
 import MobileHUD from "./MobileHUD";
@@ -133,6 +133,18 @@ function TeleportMenu() {
           {z.emoji} {z.name}
         </button>
       ))}
+      <button
+        type="button"
+        onClick={(e) => {
+          teleport("sierra");
+          setOpen(false);
+          e.currentTarget.blur();
+        }}
+        className="rounded-full bg-white/85 px-3 py-1 text-xs font-bold text-ink shadow transition hover:-translate-y-0.5 hover:bg-white"
+        style={{ borderBottom: "3px solid #6d4527" }}
+      >
+        ⛰️ Sierra
+      </button>
       </div>
     </nav>
   );
@@ -155,7 +167,7 @@ export function ControlsHelp({ visible }: { visible: boolean }) {
         🖱️ Arrastra: cámara · Rueda: zoom · <span className="kbd">C</span> centrar · <span className="kbd">B</span> claxon · <span className="kbd">M</span> sonido
       </p>
       <p>
-        <span className="kbd">I</span> motor · <span className="kbd">L</span> luces · <span className="kbd">Q</span> intermitentes · <span className="kbd">N</span> día / noche · <span className="kbd">U</span> luz inferior · <span className="kbd">T</span> lluvia
+        <span className="kbd">I</span> motor · <span className="kbd">L</span> luces · <span className="kbd">Z</span> <span className="kbd">X</span> direccionales · <span className="kbd">Q</span> intermitentes · <span className="kbd">V</span> vista interior · <span className="kbd">G</span> 2H/4H/4L · <span className="kbd">K</span> caja auto/estándar · <span className="kbd">Shift</span>/<span className="kbd">F</span> subir/bajar marcha · <span className="kbd">N</span> día / noche · <span className="kbd">U</span> luz inferior · <span className="kbd">T</span> lluvia
       </p>
     </div>
   );
@@ -184,6 +196,7 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
       <RallyHUD compact={isTouch} />
       <Intro />
       <EngineOffBanner />
+      <NoticeToast />
       {destroyed && (
         <div className="absolute inset-x-0 top-1/3 flex justify-center">
           <p className="rounded-2xl bg-ink/90 px-6 py-4 text-center font-display text-2xl font-bold text-cream shadow-xl">
