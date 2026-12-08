@@ -9,6 +9,8 @@ import {
   bestTime,
   goVote,
   isHost,
+  openLobby,
+  togglePause,
   lapsFor,
   leaveRace,
   me,
@@ -407,6 +409,44 @@ function DronePanel() {
   );
 }
 
+/** Pausa: aviso grande en el centro; el anfitrión (o tú en la contrarreloj) reanuda o termina. */
+function PauseOverlay() {
+  const resumeAt = useRace((s) => s.resumeAt);
+  const solo = useRace((s) => s.solo);
+  useTicker(100);
+  const host = isHost();
+  const left = resumeAt !== null ? Math.max(1, Math.ceil((resumeAt - performance.now()) / 1000)) : null;
+  return (
+    <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-ink/35 backdrop-blur-[2px]">
+      <div className="rounded-3xl bg-cream/95 px-8 py-6 text-center text-ink shadow-2xl">
+        {left !== null ? (
+          <>
+            <p className="text-sm font-bold text-ink/60">Reanudando…</p>
+            <p key={left} className="font-display text-7xl font-bold">
+              {left}
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="font-display text-3xl font-bold">⏸️ Pausa</p>
+            <p className="mt-1 text-sm text-ink/60">{solo ? "El reloj está detenido." : host ? "Pausaste la carrera para todos (el reloj está detenido)." : "El anfitrión pausó la carrera. Espera a que la reanude."}</p>
+            <div className="mt-4 flex justify-center gap-2">
+              {host && (
+                <button type="button" onClick={togglePause} className="rounded-xl bg-coral px-5 py-2.5 font-bold text-white shadow">
+                  ▶ Reanudar
+                </button>
+              )}
+              <button type="button" onClick={() => leaveRace()} className="rounded-xl bg-ink/10 px-4 py-2.5 text-sm font-bold">
+                {host && !solo ? "🏁 Terminar para todos" : "🚪 Salir"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** Marcador en pantalla durante la carrera. */
 function RaceHUD({ compact }: { compact: boolean }) {
   const stage = useRace((s) => s.stage);
@@ -417,6 +457,7 @@ function RaceHUD({ compact }: { compact: boolean }) {
   const raceEnv = useRace((s) => s.env);
   const solo = useRace((s) => s.solo);
   const firstFinishAt = useRace((s) => s.firstFinishAt);
+  const paused = useRace((s) => s.paused);
   useRace((s) => s.progress);
   const info = usePlayerInfo();
   useTicker(100);
@@ -444,6 +485,7 @@ function RaceHUD({ compact }: { compact: boolean }) {
     );
   }
   const graceLeft = firstFinishAt !== null && !finished && !solo ? Math.max(0, Math.ceil(40 - (performance.now() - firstFinishAt) / 1000)) : null;
+  const canPause = isHost() && !finished;
   return (
     <div className={`pointer-events-none absolute left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5 ${compact ? "top-12" : "top-20"}`}>
       <div className="flex items-center gap-3 rounded-2xl bg-ink/80 px-4 py-2 text-cream shadow-lg backdrop-blur">
@@ -472,6 +514,20 @@ function RaceHUD({ compact }: { compact: boolean }) {
             <p className="text-[10px] font-bold tracking-wider text-cream/60 uppercase">Récord</p>
             <p className="font-display text-2xl leading-none font-bold text-cream/70 tabular-nums">{fmtTime(best)}</p>
           </div>
+        )}
+        {canPause && !paused && (
+          <button
+            type="button"
+            onClick={(e) => {
+              togglePause();
+              e.currentTarget.blur();
+            }}
+            className="pointer-events-auto rounded-xl bg-white/15 px-2.5 py-1.5 text-lg leading-none hover:bg-white/25"
+            aria-label={solo ? "Pausar" : "Pausar la carrera para todos"}
+            title={solo ? "Pausar" : "Pausar la carrera para todos"}
+          >
+            ⏸️
+          </button>
         )}
       </div>
       {!compact && !solo && (
@@ -503,7 +559,6 @@ function Results() {
   const config = useRace((s) => s.config);
   const solo = useRace((s) => s.solo);
   const newBest = useRace((s) => s.newBest);
-  const ends = useRace((s) => s.phaseEndsAt);
   const cars = useRace((s) => s.cars);
   useMP((s) => s.hostId);
   useTicker();
@@ -545,22 +600,31 @@ function Results() {
           })}
         </ol>
         {solo && best && !newBest && <p className="mt-1 text-xs text-ink/60">Tu récord: {fmtTime(best)}</p>}
-        <div className="mt-3 grid grid-cols-3 gap-2">
-          <button type="button" onClick={() => leaveRace()} className="rounded-xl bg-ink/10 px-2 py-2.5 text-xs font-bold sm:text-sm">
-            🏝️ Volver al mundo
-          </button>
-          {host ? (
+        {host ? (
+          <div className="mt-3 grid grid-cols-3 gap-2">
+            <button type="button" onClick={() => leaveRace()} className="rounded-xl bg-ink/10 px-2 py-2.5 text-xs font-bold sm:text-sm">
+              {solo ? "🏝️ Volver al mundo" : "🏁 Terminar"}
+            </button>
             <button type="button" onClick={restartRace} className="rounded-xl bg-white px-2 py-2.5 text-xs font-bold ring-1 ring-ink/10 sm:text-sm">
               🔁 Repetir
             </button>
-          ) : (
-            <span className="flex items-center justify-center rounded-xl bg-white/50 px-2 text-[11px] text-ink/50">El anfitrión puede repetir</span>
-          )}
-          <button type="button" onClick={goVote} className="rounded-xl bg-coral px-2 py-2.5 text-xs font-bold text-white shadow sm:text-sm">
-            🗺️ Otra pista
-          </button>
-        </div>
-        {!solo && <p className="mt-2 text-xs text-ink/50">Votación de la siguiente pista en {secsLeft(ends)} s</p>}
+            <button
+              type="button"
+              // En sala: todos vuelven a la sala de espera (elegir pista, vehículos y «Listo»).
+              onClick={() => (solo ? goVote() : openLobby())}
+              className="rounded-xl bg-coral px-2 py-2.5 text-xs font-bold text-white shadow sm:text-sm"
+            >
+              🗺️ Otra pista
+            </button>
+          </div>
+        ) : (
+          <div className="mt-3 flex flex-col gap-2">
+            <p className="rounded-xl bg-white/70 px-3 py-2 text-xs text-ink/60">👑 El anfitrión decide si repetir o elegir otra pista. Espera aquí o sal cuando quieras.</p>
+            <button type="button" onClick={() => leaveRace()} className="rounded-xl bg-ink/10 px-2 py-2.5 text-sm font-bold">
+              🚪 Salir de la carrera
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -621,9 +685,18 @@ function VoteScreen() {
 
 export default function RaceUI({ compact = false }: { compact?: boolean }) {
   const stage = useRace((s) => s.stage);
+  const paused = useRace((s) => s.paused);
   if (stage === "lobby") return <Lobby />;
   if (stage === "loading") return <LoadingScreen />;
-  if (stage === "countdown" || stage === "running") return <RaceHUD compact={compact} />;
+  if (stage === "countdown") return <RaceHUD compact={compact} />;
+  // (La pausa va fuera del marcador: éste tiene transform y un "fixed" dentro no cubriría la pantalla.)
+  if (stage === "running")
+    return (
+      <>
+        <RaceHUD compact={compact} />
+        {paused && <PauseOverlay />}
+      </>
+    );
   if (stage === "results") return <Results />;
   if (stage === "vote") return <VoteScreen />;
   return null;

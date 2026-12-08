@@ -19,6 +19,7 @@ import { PhotoButton } from "./PhotoMode";
 import { cv } from "@/data/cv";
 import { MultiplayerButton, PlayerListButton } from "./Multiplayer";
 import { PlayButton } from "./GameMenu";
+import RepairButton from "./RepairButton";
 import { useMP } from "@/lib/multiplayer";
 
 const MENU_ID = "menu";
@@ -37,8 +38,11 @@ function MobileSpeedo() {
         <span className="font-display text-[clamp(22px,7.5vh,40px)] leading-none font-bold tabular-nums">{speed}</span>
         <span className="text-[10px] font-bold text-cream/70">KM/H</span>
       </p>
-      <div className="mt-1 h-1.5 w-[clamp(80px,22vh,130px)] overflow-hidden rounded-full bg-white/20" role="meter" aria-label="Estado del coche" aria-valuenow={health} aria-valuemin={0} aria-valuemax={100}>
-        <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${health}%`, background: color }} />
+      <div className="mt-1 flex items-center gap-2">
+        <div className="h-1.5 w-[clamp(80px,22vh,130px)] overflow-hidden rounded-full bg-white/20" role="meter" aria-label="Estado del coche" aria-valuenow={health} aria-valuemin={0} aria-valuemax={100}>
+          <div className="h-full rounded-full transition-[width] duration-300" style={{ width: `${health}%`, background: color }} />
+        </div>
+        <RepairButton dark className="px-2.5 py-1.5" />
       </div>
     </div>
   );

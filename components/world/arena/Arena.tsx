@@ -20,8 +20,9 @@ import {
   PlaneGeometry,
   SRGBColorSpace,
 } from "three";
-import { ARENA, ARENA_HALF, arenaHash, arenaHeight, arenaHeightfield, arenaPoint, arenaStatus, arenaTracks, biomeWeights, type ArenaTrack, type ArenaTrackId, type Biome } from "@/lib/arena";
+import { ARENA, ARENA_HALF, arenaHash, arenaHeight, arenaHeightfield, arenaPoint, arenaStatus, arenaTracks, biomeWeights, setArenaTrack, activeArenaTrack, type ArenaTrack, type ArenaTrackId, type Biome } from "@/lib/arena";
 import { FONT } from "../Props";
+import ArenaHazards from "./Hazards";
 
 /**
  * Mundo de carreras (ver lib/arena): terreno, caminos, vegetación, gradas, señales de curva y agua.
@@ -29,6 +30,8 @@ import { FONT } from "../Props";
  * muros en su borde y troncos/rocas.
  */
 
+/** Llanura lejana del horizonte, del color de cada mundo. */
+const HORIZON: Record<Biome, string> = { bosque: "#5f8f4a", canon: "#c98a52", montana: "#9a958f" };
 const ROAD_COLOR: Record<Biome, string> = { bosque: "#8a6845", canon: "#c98a52", montana: "#3b3a44" };
 
 // ── Vegetación (posiciones deterministas, fuera del camino) ─────────
@@ -44,7 +47,7 @@ interface Plant {
 /** Árboles y rocas de una zona (rejilla fija de 13 m con desplazamiento pseudoaleatorio: mismas posiciones siempre). */
 const plantCache = new Map<string, Plant[]>();
 function plants(r: Region): Plant[] {
-  const key = `${r.x0}:${r.x1}:${r.z0}:${r.z1}`;
+  const key = `${activeArenaTrack()}:${r.x0}:${r.x1}:${r.z0}:${r.z1}`;
   const hit = plantCache.get(key);
   if (hit) return hit;
   const out: Plant[] = [];
@@ -501,6 +504,7 @@ const rockMat = new MeshStandardMaterial({ color: "#8a8079", flatShading: true, 
 const snowRockMat = new MeshStandardMaterial({ color: "#e9eef6", flatShading: true, roughness: 0.9 });
 
 export function ArenaVisuals({ trackId }: { trackId: ArenaTrackId }) {
+  setArenaTrack(trackId); // su propio mundo (idempotente)
   const t = arenaTracks()[trackId];
   const region = useMemo(() => regionOf(t, 330), [t]);
   const veg = useMemo(() => plants(region), [region]);
@@ -525,7 +529,7 @@ export function ArenaVisuals({ trackId }: { trackId: ArenaTrackId }) {
       {/* Fondo: llanura lejana para que no se vea el vacío más allá de la cordillera. */}
       <mesh position={[ARENA.center[0], 58, ARENA.center[1]]} rotation-x={-Math.PI / 2}>
         <ringGeometry args={[ARENA_HALF * 1.35, ARENA_HALF * 6, 48]} />
-        <meshStandardMaterial color="#9a958f" roughness={1} />
+        <meshStandardMaterial color={HORIZON[t.biome]} roughness={1} />
       </mesh>
     </>
   );
@@ -535,6 +539,7 @@ export function ArenaVisuals({ trackId }: { trackId: ArenaTrackId }) {
 const PHYS_MARGIN = 160;
 
 export function ArenaPhysics({ trackId }: { trackId: ArenaTrackId }) {
+  setArenaTrack(trackId);
   // Suelo con física solo en la zona de la pista activa (con margen): se calcula y se monta mucho menos.
   const hf = useMemo(() => arenaHeightfield(regionOf(arenaTracks()[trackId], PHYS_MARGIN)), [trackId]);
   // Solo los troncos y rocas junto a la pista activa (los lejanos nunca se tocan).
@@ -573,6 +578,7 @@ export function ArenaPhysics({ trackId }: { trackId: ArenaTrackId }) {
           <CuboidCollider key={i} args={[hx!, 150, hz!]} position={[x!, 50, z!]} />
         ))}
       </RigidBody>
+      <ArenaHazards trackId={trackId} />
       <RigidBody type="fixed" colliders={false} name="trees">
         {obstacles.map((p, i) => (
           <CylinderCollider key={i} args={[2.5, p.kind === "pino" ? 0.4 * p.s : p.kind === "cactus" ? 0.5 * p.s : 1.6 * p.s]} position={[p.x, p.y + 2.5, p.z]} />

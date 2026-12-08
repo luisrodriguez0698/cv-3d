@@ -83,8 +83,21 @@ function fbm(x: number, y: number, oct = 4) {
   return s;
 }
 
+/**
+ * Cada pista es su propio mundo: con una pista activa, TODO el mapa usa su zona (relieve, colores,
+ * vegetación) y solo se talla su camino. Así desde el bosque ya no se ven las dunas del cañón ni el
+ * asfalto de la montaña.
+ */
+let forced: Biome | null = null;
+const PURE: Record<Biome, { montana: number; canon: number; bosque: number }> = {
+  bosque: { montana: 0, canon: 0, bosque: 1 },
+  canon: { montana: 0, canon: 1, bosque: 0 },
+  montana: { montana: 1, canon: 0, bosque: 0 },
+};
+
 /** Peso de cada zona en (lx, lz) locales (suman ≈1). */
 export function biomeWeights(lx: number, lz: number) {
+  if (forced) return PURE[forced];
   const mont = 1 - smooth(-200, -120, lz);
   const east = smooth(-60, 60, lx);
   return { montana: mont, canon: (1 - mont) * east, bosque: (1 - mont) * (1 - east) };
@@ -200,7 +213,10 @@ function buildTrack(def: TrackDef): ArenaTrack {
   const local = closedSpline(def.ctrl, 5);
   const n = local.length;
   // Altura del camino: el terreno suavizado (sin baches) y sin pendientes imposibles.
+  const prev = forced;
+  forced = def.biome; // la altura del camino sale del relieve de SU mundo
   let h = local.map(([x, z]) => baseHeight(x, z));
+  forced = prev;
   h = smoothCircular(smoothCircular(h, 14), 10);
   // Saltos: rampa que sube y corta de golpe (se vuela), con aterrizaje plano.
   const jumps = def.jumps.map((f) => Math.round(f * n) % n);
@@ -268,9 +284,25 @@ let fordList: { x: number; z: number; r: number; level: number }[] = [];
 
 const bucketOf = (l: number) => Math.min(NBK - 1, Math.max(0, Math.floor((l + ARENA_HALF) / BUCKET)));
 
+/** Pista cuyo mundo está montado (null = ninguna todavía). */
+let active: ArenaTrackId | null = null;
+
+/** Monta el mundo de una pista (relieve de su zona y solo su camino). Barato; idempotente. */
+export function setArenaTrack(id: ArenaTrackId) {
+  if (active === id) return;
+  active = id;
+  forced = arenaTracks()[id].biome;
+  segs = null;
+  buckets = null;
+  ensureSegments();
+  if (done) done.fill(0); // la rejilla fina se vuelve a calcular (por bloques) para este mundo
+}
+export const activeArenaTrack = () => active;
+
 function ensureSegments() {
   if (segs) return;
-  const t = arenaTracks();
+  const all = arenaTracks();
+  const t = active ? { [active]: all[active] } : all;
   const cx = ARENA.center[0];
   const cz = ARENA.center[1];
   const data: number[] = [];
@@ -436,7 +468,7 @@ export function arenaHeightfield(r: ArenaRect) {
 }
 
 export function arenaWater(x: number, z: number): number | null {
-  for (const tr of Object.values(arenaTracks())) for (const f of tr.fords) if (Math.hypot(x - f.position[0], z - f.position[1]) < f.radius) return f.level;
+  for (const tr of active ? [arenaTracks()[active]] : Object.values(arenaTracks())) for (const f of tr.fords) if (Math.hypot(x - f.position[0], z - f.position[1]) < f.radius) return f.level;
   return null;
 }
 
@@ -452,3 +484,83 @@ export function biomeAt(x: number, z: number): Biome {
 }
 
 export { hash as arenaHash };
+
+// ── Trampas y obstáculos de cada pista ──────────────────────────
+//
+// Péndulos que cruzan el camino (golpean), charcos que frenan (lodo / arena suelta / nieve según el
+// mundo), turbos en el piso (lanzan) y rocas para esquivar. Posiciones fijas por pista (iguales para
+// todos); los péndulos se mueven con el reloj de la carrera, así que todos los ven en el mismo sitio.
+
+export interface HazardPose {
+  x: number;
+  z: number;
+  /** Altura del camino ahí. */
+  y: number;
+  /** Rumbo del camino (0 = hacia +Z). */
+  yaw: number;
+}
+export interface ArenaHazards {
+  pendulums: (HazardPose & { phase: number })[];
+  mud: (HazardPose & { r: number })[];
+  boosts: HazardPose[];
+  rocks: (HazardPose & { s: number })[];
+}
+
+/** Fracciones de la vuelta (evitan la salida, los saltos y los vados). */
+const HAZARD_LAYOUT: Record<ArenaTrackId, { pendulums: number[]; mud: number[]; boosts: number[]; rocks: number[] }> = {
+  bosque: { pendulums: [0.15, 0.62], mud: [0.25, 0.44, 0.86], boosts: [0.08, 0.58, 0.92], rocks: [0.39, 0.79] },
+  canon: { pendulums: [0.32, 0.68], mud: [0.12, 0.55, 0.9], boosts: [0.05, 0.38, 0.73], rocks: [0.27, 0.61] },
+  montana: { pendulums: [0.2, 0.5, 0.8], mud: [0.35, 0.72], boosts: [0.1, 0.44, 0.92], rocks: [0.28, 0.57] },
+};
+/** Periodo de oscilación de los péndulos (s) y amplitud (rad). */
+export const PENDULUM_PERIOD = 3.4;
+export const PENDULUM_SWING = 1.15;
+/** Largo de la cuerda del péndulo y altura del eje sobre el camino (m). */
+export const PENDULUM_ARM = 6.5;
+export const PENDULUM_PIVOT = 8.2;
+
+const hazardCache = new Map<ArenaTrackId, ArenaHazards>();
+
+export function arenaHazards(id: ArenaTrackId): ArenaHazards {
+  const hit = hazardCache.get(id);
+  if (hit) return hit;
+  const tr = arenaTracks()[id];
+  const n = tr.path.length;
+  const pose = (f: number, side = 0): HazardPose => {
+    const i = Math.round(f * n) % n;
+    const a = tr.path[(i - 1 + n) % n]!;
+    const b = tr.path[(i + 1) % n]!;
+    const yaw = Math.atan2(b[0] - a[0], b[1] - a[1]);
+    // Lateral: derecha del sentido de marcha = (cos yaw, −sin yaw).
+    const [px, pz] = tr.path[i]!;
+    return { x: px + Math.cos(yaw) * side, z: pz - Math.sin(yaw) * side, y: tr.pathH[i]!, yaw };
+  };
+  const L = HAZARD_LAYOUT[id];
+  const out: ArenaHazards = {
+    pendulums: L.pendulums.map((f, k) => ({ ...pose(f), phase: k * 1.7 })),
+    // Charcos algo corridos a un lado: se pueden esquivar en parte (si vas con cuidado).
+    mud: L.mud.map((f, k) => ({ ...pose(f, k % 2 ? 2.5 : -2.5), r: 9 })),
+    boosts: L.boosts.map((f) => pose(f)),
+    // Chicana: dos rocas a lados opuestos, separadas ~15 m.
+    rocks: L.rocks.flatMap((f, k) => [
+      { ...pose(f, k % 2 ? 3.6 : -3.6), s: 1.25 },
+      { ...pose(f + 15 / tr.length, k % 2 ? -3.6 : 3.6), s: 1.1 },
+    ]),
+  };
+  hazardCache.set(id, out);
+  return out;
+}
+
+/** Ángulo de un péndulo en el instante t (s del reloj de la carrera). */
+export const pendulumAngle = (t: number, phase: number) => PENDULUM_SWING * Math.sin((t / PENDULUM_PERIOD) * Math.PI * 2 + phase);
+
+/** Barro/arena/nieve bajo (x, z) en la pista activa (0..1), para el agarre y el arrastre del coche. */
+export function arenaMudAt(x: number, z: number): number {
+  if (!active) return 0;
+  let m = 0;
+  for (const p of arenaHazards(active).mud) {
+    const d = Math.hypot(x - p.x, z - p.z) / p.r;
+    if (d < 1) m = Math.max(m, 1 - smooth(0.55, 1, d));
+  }
+  return m;
+}

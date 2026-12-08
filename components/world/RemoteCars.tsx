@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useEffect, useMemo, useRef } from "react";
+import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { CuboidCollider, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
 import { AdditiveBlending, CanvasTexture, Group, MeshBasicMaterial, Object3D, PlaneGeometry, Quaternion, SpotLight, Sprite, SpriteMaterial, SRGBColorSpace, Vector3 } from "three";
@@ -15,8 +15,9 @@ import { useGame } from "@/store/useGame";
 import { raceClock, useRace } from "@/lib/race";
 import { VEHICLES, decodeCar } from "@/lib/garage";
 import { useSettings } from "@/lib/settings";
-import { remoteByHandle, remoteMotion } from "@/lib/carHits";
+import { remoteByHandle, remoteKick, remoteMotion } from "@/lib/carHits";
 import { updateVoiceSpatial } from "@/lib/voice";
+import { emitParticles } from "./fx/Particles";
 import { applyCarColors, CarBody, WHEEL_RADIUS, WHEEL_Z, Wheel, buildCarMaterials, type DentRefs, type GlassRefs, type PartRefs } from "./car/CarModel";
 
 /**
@@ -43,6 +44,13 @@ const WHEELS: [number, number, number][] = [
 const SUSP = 0.42;
 
 export const FLAG = { lights: 1, braking: 2, blinkL: 4, blinkR: 8, destroyed: 16, horn: 32, engine: 64 } as const;
+/** La vida del coche (0..100) va en los bits altos de las banderas (el servidor acepta solo 12 números). */
+const HEALTH_SHIFT = 7;
+/** Bit de "recién reaparecido" (protegido): por encima de la vida, que ocupa 7 bits. */
+const SPAWN_BIT = 1 << 14;
+/** Vida de un coche ajeno según sus banderas (las versiones viejas no la mandan: se toma como entero). */
+const healthOf = (flags: number) => (flags >= 1 << HEALTH_SHIFT ? ((flags >> HEALTH_SHIFT) & 127) - 1 : 100);
+const ENGINE_LOCAL = new Vector3(0, 0.75, 1.3);
 
 /** Dónde está cada coche ajeno y si lleva los faros encendidos (para el reparto de luces reales). */
 const lit = new Map<string, { obj: Object3D; on: boolean; dist: number }>();
@@ -72,7 +80,10 @@ function StateSender() {
     const flags =
       (game.lightsOn ? FLAG.lights : 0) | (carState.braking ? FLAG.braking : 0) | (carState.blinkL ? FLAG.blinkL : 0) | (carState.blinkR ? FLAG.blinkR : 0) | (carState.destroyed ? FLAG.destroyed : 0) |
       (hornPressed() && !carState.destroyed ? FLAG.horn : 0) |
-      (game.engineOn && !carState.destroyed ? FLAG.engine : 0);
+      (game.engineOn && !carState.destroyed ? FLAG.engine : 0) |
+      // Vida +1 (1..101) para distinguir "0 de vida" de "versión vieja sin vida".
+      ((Math.max(0, Math.min(100, Math.round(carState.health))) + 1) << HEALTH_SHIFT) |
+      (performance.now() < carState.spawnGhostUntil ? SPAWN_BIT : 0);
     const d = [r2(p.x), r2(p.y), r2(p.z), r3(q.x), r3(q.y), r3(q.z), r3(q.w), Math.round(carState.speed * 10) / 10, r2(carState.steer), flags, r2(drivetrain.rpm ?? 0), useMP.getState().ping ?? 0];
     // (El servidor acepta hasta 12 números: la velocidad y el giro los estima quien recibe.)
     // Parado y sin cambios: basta con un envío por segundo (ahorra mensajes del plan gratuito).
@@ -85,10 +96,10 @@ function StateSender() {
   return null;
 }
 
-function nameTexture(name: string, color: string) {
+function nameTexture(name: string, color: string, health: number) {
   const c = document.createElement("canvas");
   c.width = 256;
-  c.height = 64;
+  c.height = 80;
   const ctx = c.getContext("2d")!;
   ctx.font = "700 30px Fredoka, system-ui, sans-serif";
   const w = Math.min(244, ctx.measureText(name).width + 40);
@@ -105,19 +116,30 @@ function nameTexture(name: string, color: string) {
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(name, x + 36, 33, w - 44);
+  // Barra de vida bajo el nombre (verde → ámbar → rojo), como en los juegos.
+  const bw = 150;
+  const bx = (256 - bw) / 2;
+  ctx.fillStyle = "rgba(26,22,36,0.78)";
+  ctx.beginPath();
+  ctx.roundRect(bx - 3, 61, bw + 6, 14, 7);
+  ctx.fill();
+  ctx.fillStyle = health > 60 ? "#22c38e" : health > 25 ? "#ffb020" : "#ff4a4a";
+  ctx.beginPath();
+  ctx.roundRect(bx, 64, Math.max(4, (bw * health) / 100), 8, 4);
+  ctx.fill();
   const tex = new CanvasTexture(c);
   tex.colorSpace = SRGBColorSpace;
   return tex;
 }
 
 /** Nombre del jugador flotando sobre su coche (siempre legible, sin perspectiva rara). */
-const NameTag = forwardRef<Sprite, { name: string; color: string }>(function NameTag({ name, color }, ref) {
-  const mat = useMemo(() => new SpriteMaterial({ map: nameTexture(name, color), depthTest: false, transparent: true, toneMapped: false }), [name, color]);
+const NameTag = forwardRef<Sprite, { name: string; color: string; health: number }>(function NameTag({ name, color, health }, ref) {
+  const mat = useMemo(() => new SpriteMaterial({ map: nameTexture(name, color, health), depthTest: false, transparent: true, toneMapped: false }), [name, color, health]);
   useEffect(() => () => {
     mat.map?.dispose();
     mat.dispose();
   }, [mat]);
-  return <sprite ref={ref} material={mat} position={[0, 3.3, 0]} scale={[3.6, 0.9, 1]} renderOrder={10} />;
+  return <sprite ref={ref} material={mat} position={[0, 3.4, 0]} scale={[3.6, 1.125, 1]} renderOrder={10} />;
 });
 
 const glowGeo = new PlaneGeometry(1, 1);
@@ -131,6 +153,7 @@ const _targetQ = new Quaternion();
 const _qIdent = new Quaternion();
 const _UP = new Vector3(0, 1, 0);
 const _fwd = new Vector3();
+const _eng = new Vector3();
 
 function RemoteCar({ player }: { player: RemotePlayer }) {
   const cfg = useMemo(() => decodeCar(player.car), [player.car]);
@@ -153,6 +176,8 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
   const quat = useMemo(() => new Quaternion(), []);
   /** Corrección pendiente (posición y giro) de la predicción anterior, que se desvanece sola. */
   const pred = useMemo(() => ({ at: -1, off: new Vector3(), rot: new Quaternion(), vx: 0, vy: 0, vz: 0, w: 0, shown: false }), []);
+  /** Empujón local tras un choque: velocidad y giro extra que se frenan solos, y su desplazamiento acumulado. */
+  const kick = useMemo(() => ({ vx: 0, vz: 0, w: 0, x: 0, z: 0, yaw: 0, ghostUntil: 0 }), []);
   const glowMats = useMemo(
     () => ({
       head: new MeshBasicMaterial({ map: glowTexture(), color: "#fff1d6", transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, toneMapped: false }),
@@ -162,6 +187,9 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     [],
   );
   const sound = useRef<RemoteCarSound | null>(null);
+  /** Vida mostrada (en pasos de 5 %: la etiqueta se redibuja solo al cambiar de paso). */
+  const [healthStep, setHealthStep] = useState(100);
+  const smokeAcc = useRef(0);
   useEffect(
     () => () => {
       sound.current?.dispose();
@@ -248,6 +276,33 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     pos.copy(_target).add(pred.off);
     quat.copy(pred.rot).multiply(_targetQ).normalize();
     pred.shown = true;
+    // Empujón de un choque mío: sale disparado ya en mi pantalla. Se frena en ~0.3 s y el desplazamiento
+    // se desvanece en ~0.6 s (para entonces ya llegan sus estados con el empujón de verdad).
+    const k = remoteKick.get(player.id);
+    if (k) {
+      remoteKick.delete(player.id);
+      kick.vx += k.vx;
+      kick.vz += k.vz;
+      kick.w += k.w;
+      kick.ghostUntil = k.ghostUntil;
+    }
+    if (kick.vx !== 0 || kick.vz !== 0 || kick.x !== 0 || kick.z !== 0 || kick.w !== 0 || kick.yaw !== 0) {
+      kick.x += kick.vx * dt;
+      kick.z += kick.vz * dt;
+      kick.yaw += kick.w * dt;
+      const fv = Math.exp(-dt / 0.3);
+      kick.vx *= fv;
+      kick.vz *= fv;
+      kick.w *= fv;
+      const fo = Math.exp(-dt / 0.6);
+      kick.x *= fo;
+      kick.z *= fo;
+      kick.yaw *= fo;
+      if (Math.abs(kick.vx) + Math.abs(kick.vz) + Math.abs(kick.x) + Math.abs(kick.z) + Math.abs(kick.w) + Math.abs(kick.yaw) < 0.01) kick.vx = kick.vz = kick.x = kick.z = kick.w = kick.yaw = 0;
+      pos.x += kick.x;
+      pos.z += kick.z;
+      quat.premultiply(_qSpin.setFromAxisAngle(_UP, kick.yaw));
+    }
     const speed = db[7] ?? 0;
     const steer = db[8] ?? 0;
     const flags = db[9] ?? 0;
@@ -256,15 +311,20 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     const localJump = lastLocal.distanceToSquared(carState.position) > 400;
     lastLocal.copy(carState.position);
     const gap = pos.distanceTo(carState.position);
-    if (jump || localJump) ghost.current = true;
+    // Recién reaparecido (él o yo): protegido unos segundos y, después, hasta dejar de estar encimados.
+    const spawning = (flags & SPAWN_BIT) !== 0 || now < carState.spawnGhostUntil;
+    if (jump || localJump || spawning) ghost.current = true;
     else if (ghost.current && gap > 7) ghost.current = false;
     // Carrera: fantasmas en la parrilla, los primeros segundos y, si así se eligió, toda la carrera.
     const race = useRace.getState();
     const raceGhost = race.stage === "loading" || race.stage === "countdown" || (race.stage === "running" && (race.config.ghost || raceClock.time < 5));
     const col = collider.current;
-    const want = ghost.current || raceGhost;
+    // Justo después de un choque resuelto, no hace de muro (el rebote ya lo calculó lib/carHits).
+    const want = ghost.current || raceGhost || now < kick.ghostUntil;
     if (col && col.isSensor() !== want) col.setSensor(want);
     if (v) v.userData.ghost = want;
+    // Parpadea mientras está protegido tras reaparecer.
+    const blinkOff = (flags & SPAWN_BIT) !== 0 && Math.floor(now / 120) % 2 === 1;
 
     const rb = body.current;
     // Velocidad, rumbo y peso: para los choques entre jugadores (lib/carHits).
@@ -279,7 +339,7 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     // Lejos (o sin datos recientes) no se dibuja.
     const far = pos.distanceTo(carState.position) > 320;
     const stale = now - b.at > 6000;
-    if (v) v.visible = !far && !stale;
+    if (v) v.visible = !far && !stale && !blinkOff;
     if (tag.current) tag.current.visible = !far && !stale && pos.distanceTo(carState.position) > 4 && useSettings.getState().nameTags;
     const destroyedNow = (flags & FLAG.destroyed) !== 0;
     const lightsNow = (flags & FLAG.lights) !== 0 && !destroyedNow;
@@ -291,6 +351,23 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     sound.current?.update({ x: pos.x, y: pos.y, z: pos.z, speed, rpm: db[10] ?? 0, horn: (flags & FLAG.horn) !== 0 && !stale, running: (flags & FLAG.engine) !== 0 && !stale && !far });
     if (v) lit.set(player.id, { obj: v, on: lightsNow && v.visible, dist: pos.distanceTo(carState.position) });
     if (!v?.visible) return;
+
+    // Daño: barra de vida en la etiqueta y humo gris → negro con fuego (igual que el coche propio).
+    const h = destroyedNow ? 0 : Math.max(0, healthOf(flags));
+    const step = Math.ceil(h / 5) * 5;
+    if (step !== healthStep) setHealthStep(step);
+    if (h < 60 && pos.distanceTo(carState.position) < 150) {
+      smokeAcc.current += dt * (destroyedNow ? 30 : h < 25 ? 22 : 10);
+      _eng.copy(ENGINE_LOCAL).applyQuaternion(quat).add(pos);
+      const vx = remoteMotion.get(player.id)?.vx ?? 0;
+      const vz = remoteMotion.get(player.id)?.vz ?? 0;
+      while (smokeAcc.current >= 1) {
+        smokeAcc.current -= 1;
+        const dark = destroyedNow || h < 30;
+        emitParticles({ kind: "smoke", position: _eng, velocity: { x: vx * 0.3, y: 2.2, z: vz * 0.3 }, speedJitter: 0.5, size: dark ? [0.45, 0.8] : [0.3, 0.55], life: [0.9, 1.6], grow: 2.5, color: dark ? "#3b3640" : "#b9b4ae" });
+        if (h < 25 || destroyedNow) emitParticles({ kind: "fire", position: _eng, velocity: { x: 0, y: 2.5, z: 0 }, speedJitter: 0.6, size: [0.2, 0.38], life: [0.25, 0.5], grow: 0.8, color: "#ff9a3c" });
+      }
+    } else smokeAcc.current = 0;
 
     spin.current += (speed / WHEEL_RADIUS) * dt;
     wheels.current.forEach((w, i) => {
@@ -332,7 +409,7 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
           </group>
         ))}
       </group>
-      <NameTag ref={tag} name={player.name} color={player.color} />
+      <NameTag ref={tag} name={player.name} color={player.color} health={healthStep} />
     </RigidBody>
   );
 }

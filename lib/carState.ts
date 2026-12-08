@@ -40,6 +40,8 @@ export const carState = {
   mpHitUntil: 0,
   /** Empujón pendiente que mandó otro jugador al chocarnos (m/s a sumar a la velocidad y rad/s de giro). */
   hitPush: { dvx: 0, dvz: 0, dw: 0 },
+  /** Reparar ahí mismo en el siguiente fotograma (botón Reparar / tecla Y). */
+  repairRequest: false,
   /** Velocidad de giro (rad/s, eje vertical): se manda a los demás para predecir el coche. */
   yawRate: 0,
   /** Intensidad del temblor de cámara (decae sola). */
@@ -58,6 +60,8 @@ export const carState = {
   /** Carreras: dónde reaparecer (último checkpoint) y en cuánto tiempo tras destruirse (s). */
   respawnPoint: null as null | { position: [number, number, number]; yaw: number },
   respawnDelay: null as null | number,
+  /** Protección al reaparecer (performance.now): sin choques con otros jugadores y parpadeando. */
+  spawnGhostUntil: 0,
   /** Congelado (parrilla de salida y cuenta regresiva de una carrera en línea). */
   frozen: false,
   /** Colocar el coche (y repararlo) en el siguiente fotograma: parrilla de salida, etc. */

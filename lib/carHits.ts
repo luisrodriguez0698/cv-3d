@@ -16,11 +16,16 @@ import { onMPEvent, sendSignal } from "@/lib/multiplayer";
 
 /** Movimiento estimado de cada coche ajeno (lo actualiza RemoteCars cada fotograma). */
 export const remoteMotion = new Map<string, { x: number; y: number; z: number; vx: number; vz: number; yaw: number; mass: number }>();
+/**
+ * Empujón local al coche ajeno (estilo carritos chocones): en MI pantalla sale disparado al instante
+ * (sin esperar a que llegue su siguiente estado) y, durante `ghostUntil`, no hace de muro.
+ */
+export const remoteKick = new Map<string, { vx: number; vz: number; w: number; ghostUntil: number }>();
 /** Cuerpo de Rapier → id del jugador. */
 export const remoteByHandle = new Map<number, string>();
 
-/** Rebote: 0 = se quedan pegados, 1 = rebote perfecto. Con algo de rebote el golpe se siente. */
-const RESTITUTION = 0.55;
+/** Rebote: 0 = se quedan pegados, 1 = rebote perfecto. Alto, como carritos chocones. */
+const RESTITUTION = 0.75;
 /** Mismo criterio que los choques contra muros: por debajo de este cambio de velocidad no hay daño. */
 const DAMAGE_FROM = 5;
 const DAMAGE_PER_MS = 2.2;
@@ -98,6 +103,8 @@ export function resolveContact(id: string, myMass: number): { dvx: number; dvz: 
   const theirW = clampSpin((((pz - o.z) * -nx - (px - o.x) * -nz) * j * SPIN) / INERTIA_Y);
   feel(mine);
   hurt(damageFor(mine), o.x, o.z);
+  // En mi pantalla, el otro sale empujado ya (y deja de ser un muro unos instantes: así no me frena en seco).
+  remoteKick.set(id, { vx: -nx * theirs, vz: -nz * theirs, w: theirW, ghostUntil: now + 350 });
   sendSignal(id, { type: "hit", dvx: -nx * theirs, dvz: -nz * theirs, dw: theirW, x: me.x, z: me.z });
   return { dvx: nx * mine, dvz: nz * mine, dw: myW };
 }
@@ -115,6 +122,8 @@ if (typeof window !== "undefined") {
     const dvz = Math.max(-40, Math.min(40, d.dvz));
     const dw = typeof d.dw === "number" ? clampSpin(d.dw) : 0;
     carState.hitPush = { dvx: carState.hitPush.dvx + dvx, dvz: carState.hitPush.dvz + dvz, dw: carState.hitPush.dw + dw };
+    // Su coche no hace de muro un instante en mi pantalla (si no, el empujón me estrella contra él).
+    remoteKick.set(e.from, { vx: 0, vz: 0, w: 0, ghostUntil: now + 350 });
     const dv = Math.hypot(dvx, dvz);
     feel(dv);
     hurt(damageFor(dv), d.x ?? carState.position.x, d.z ?? carState.position.z);

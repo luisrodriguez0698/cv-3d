@@ -22,6 +22,7 @@ import { emitParticles } from "../fx/Particles";
 import { explode } from "../fx/explode";
 import { externalHit } from "@/lib/fxState";
 import { remoteByHandle, resolveContact } from "@/lib/carHits";
+import { arenaMudAt } from "@/lib/arena";
 import { cameraControl, recenterCamera } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
 import { engineReady } from "@/lib/vehicle";
@@ -96,6 +97,8 @@ const DAMAGE = {
  * Van por encima de la base de la carrocería: así las llantas quedan metidas en las salpicaderas
  * (con la suspensión cargada, el centro de la rueda queda ~0.15 m por debajo de la base).
  */
+/** Protección al reaparecer: sin choques con otros jugadores durante este tiempo (ms). */
+const SPAWN_GHOST_MS = 3000;
 const WHEEL_Y = 0.28;
 /** Llantas justo por fuera del núcleo de la carrocería, dentro de sus pasos de rueda. */
 const WHEEL_X = 0.96;
@@ -517,6 +520,8 @@ export default function Car() {
     damage.current.skip = 3;
     damage.current.prevVel.set(0, 0, 0);
     damage.current.pending = null;
+    // Reaparecer protegido: 3 s sin chocar con otros jugadores (y hasta separarse de ellos).
+    carState.spawnGhostUntil = performance.now() + SPAWN_GHOST_MS;
   };
 
   // ── Conducción (paso fijo de física) ──────────────────────
@@ -595,7 +600,8 @@ export default function Car() {
     // Lodo bajo el coche (0..1): las llantas agarran poco y el barro frena.
     {
       const t = b.translation();
-      carState.mud = carState.grounded ? mudAt(t.x, t.z) : 0;
+      // Isla: pozas de lodo. Mundo de carreras: charcos de lodo / arena suelta / nieve de la pista.
+      carState.mud = carState.grounded ? (useWorldMode.getState().arena ? arenaMudAt(t.x, t.z) : mudAt(t.x, t.z)) : 0;
     }
     const mud = carState.mud;
     // En el lodo las llantas patinan: la fuerza útil depende de la tracción (en 2H no alcanza
@@ -996,6 +1002,15 @@ export default function Car() {
       }
     }
 
+    // Reparación ahí mismo (botón Reparar / tecla Y, ver lib/repair).
+    if (carState.repairRequest) {
+      carState.repairRequest = false;
+      if (!carState.destroyed) {
+        repair();
+        gameAudio.chime(2);
+      }
+    }
+
     // Colocación pedida desde fuera (parrilla de salida de una carrera).
     if (carState.placeRequest) {
       const r = carState.placeRequest;
@@ -1012,6 +1027,12 @@ export default function Car() {
       if (rp) placeCar(rp.position, rp.yaw);
       else placeCar([p.x, groundBelow(p.x, p.y, p.z) + 1.6, p.z], carState.yaw);
       repair();
+    }
+
+    // Parpadeo mientras dura la protección al reaparecer (desde la cabina no, marearía).
+    if (bodyRef.current) {
+      const left = carState.spawnGhostUntil - performance.now();
+      bodyRef.current.visible = left <= 0 || cameraControl.mode === "cockpit" || Math.floor(left / 120) % 2 === 0;
     }
 
     // ¿Volcado? Mostrar aviso tras un momento y permitir R.

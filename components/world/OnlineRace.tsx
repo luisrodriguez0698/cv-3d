@@ -8,7 +8,7 @@ import { AdditiveBlending, CylinderGeometry, MeshBasicMaterial, MeshStandardMate
 import { carState } from "@/lib/carState";
 import { gameAudio } from "@/lib/audio";
 import { heightAt } from "@/lib/terrain";
-import { CP_RADIUS, TRACKS, lapsFor, passCheckpoint, raceClock, raceTick, useRace } from "@/lib/race";
+import { CP_RADIUS, TRACKS, lapsFor, passCheckpoint, pauseTick, raceClock, raceTick, useRace } from "@/lib/race";
 import { useGame } from "@/store/useGame";
 import { FONT } from "./Props";
 
@@ -25,6 +25,7 @@ function RaceDriver() {
   const lastBeep = useRef(99);
   const endTick = useRef(0);
   const fallTimer = useRef(0);
+  const resumeBeep = useRef(99);
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.1);
     const s = useRace.getState();
@@ -62,6 +63,15 @@ function RaceDriver() {
       raceTick();
     }
     if (s.stage !== "running") return;
+    // En pausa: coches quietos y reloj detenido (con cuenta regresiva al reanudar).
+    if (pauseTick()) {
+      if (s.resumeAt !== null) {
+        const n = Math.ceil((s.resumeAt - performance.now()) / 1000);
+        if (n !== resumeBeep.current && n >= 1) gameAudio.chime(1);
+        resumeBeep.current = n;
+      }
+      return;
+    }
     const track = TRACKS[s.config.track];
     if (s.next < track.checkpoints.length) {
       raceClock.time += dt;

@@ -1,5 +1,6 @@
 "use client";
 
+import RepairButton from "./RepairButton";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { setHelp, useHelpPanel } from "@/lib/helpPanel";
@@ -78,7 +79,6 @@ function Speedometer() {
 
 function HealthBar() {
   const health = useGame((s) => s.health);
-  const teleport = useGame((s) => s.teleport);
   const color = health > 60 ? "#22c38e" : health > 25 ? "#ffb020" : "#ff4a4a";
   return (
     <div className="pointer-events-auto flex items-center gap-2 rounded-2xl bg-white/90 px-3 py-2 text-ink shadow-lg backdrop-blur">
@@ -92,18 +92,7 @@ function HealthBar() {
           <div className="h-full rounded-full transition-[width,background-color] duration-300" style={{ width: `${health}%`, background: color }} />
         </div>
       </div>
-      {health < 100 && (
-        <button
-          type="button"
-          onClick={(e) => {
-            teleport("spawn");
-            e.currentTarget.blur();
-          }}
-          className="rounded-lg bg-ink px-2 py-1 text-[11px] font-bold text-cream hover:bg-ink/80"
-        >
-          Taller
-        </button>
-      )}
+      <RepairButton />
     </div>
   );
 }
@@ -283,6 +272,7 @@ export function ControlsHelp() {
                 [<><K>A</K><K>D</K></>, "Girar"],
                 [<K>Espacio</K>, "Freno de mano"],
                 [<K>R</K>, "Enderezar"],
+                [<K>Y</K>, "Reparar"],
                 [<K>B</K>, "Claxon"],
                 [<><K>Espacio</K><K>A</K></>, "Giro en el aire"],
               ]}

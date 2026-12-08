@@ -6,6 +6,7 @@ import { useSettings } from "@/lib/settings";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
 import { toggleHelp } from "@/lib/helpPanel";
+import { requestRepair } from "@/lib/repair";
 import HUD from "@/components/ui/HUD";
 import LoadingScreen from "@/components/ui/LoadingScreen";
 import Panel, { stepPanel } from "@/components/ui/Panel";
@@ -99,6 +100,7 @@ export default function DriveClient() {
     }
     if (mp.panelOpen) return; // con el panel de la sala abierto, el teclado es suyo
     if (code === "KeyH") toggleHelp();
+    if (code === "KeyY" && game.phase === "playing") requestRepair();
     if (code === "KeyC") recenterCamera();
     if (code === "KeyM") gameAudio.setMuted(!gameAudio.muted);
     if (code === "KeyI" && game.phase === "playing") toggleEngine();

@@ -2,7 +2,9 @@
 
 import { useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { AdditiveBlending, CanvasTexture, Color, Fog, Group, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Sprite, SpriteMaterial, Vector3 } from "three";
+import { AdditiveBlending, CanvasTexture, Color, Fog, Group, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Quaternion, Sprite, SpriteMaterial, Vector3 } from "three";
+import { cameraControl } from "@/lib/cameraControl";
+import { carState } from "@/lib/carState";
 import { envState } from "@/lib/environment";
 import { heightAt } from "@/lib/terrain";
 import { seededRandom } from "@/lib/world";
@@ -37,6 +39,10 @@ const FLARE = [
 
 const _sun = new Vector3();
 const _p = new Vector3();
+const _local = new Vector3();
+const _qInv = new Quaternion();
+/** Desde la cabina, el sol solo se ve por los cristales: por encima de esta pendiente (en ejes del coche) lo tapa el techo. */
+const ROOF_TAN = 0.32;
 
 /**
  * Destello de lente cuando el sol está en pantalla (más fuerte al atardecer). Se tapa si una
@@ -89,6 +95,11 @@ function LensFlare() {
         const z = camera.position.z + SUN_DIR.z * d;
         if (camera.position.y + SUN_DIR.y * d < heightAt(x, z)) occluded = true;
       }
+    }
+    // Desde la cabina: el techo y los postes tapan el sol (el destello no se dibuja con profundidad).
+    if (!occluded && cameraControl.mode === "cockpit") {
+      _local.copy(SUN_DIR).applyQuaternion(_qInv.copy(carState.quaternion).invert());
+      if (_local.y > ROOF_TAN * Math.hypot(_local.x, _local.z)) occluded = true;
     }
     // Fuerza según la hora: máxima al atardecer, suave de día, nada de noche ni con lluvia.
     const t = envState.t;

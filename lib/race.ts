@@ -6,7 +6,7 @@ import { carState } from "@/lib/carState";
 import { onMPEvent, profileExtra, sendProfile, sendRace, useMP, type MPEvent } from "@/lib/multiplayer";
 import { useGame } from "@/store/useGame";
 import { applyEnv, currentEnv, envLock, randomEnv, type Env } from "@/lib/envSync";
-import { ARENA, ARENA_TRACK_IDS, arenaStatus, arenaTracks, ensureArena, type ArenaTrack, type ArenaTrackId } from "@/lib/arena";
+import { ARENA, ARENA_TRACK_IDS, arenaStatus, arenaTracks, ensureArena, setArenaTrack, type ArenaTrack, type ArenaTrackId } from "@/lib/arena";
 import { VEHICLE_TYPES, type VehicleType } from "@/lib/garage";
 import { useWorldMode } from "@/lib/worldMode";
 import { cameraControl } from "@/lib/cameraControl";
@@ -99,6 +99,10 @@ interface RaceState {
   loadStart: number;
   /** El anfitrión tiene un lobby abierto (para poder volver a unirse). */
   hostLobby: boolean;
+  /** Carrera en pausa (la pone el anfitrión, o uno mismo en la contrarreloj). */
+  paused: boolean;
+  /** Reanudación en marcha: performance.now() en que se suelta (cuenta regresiva de 3 s). */
+  resumeAt: number | null;
 }
 
 const DEFAULT_CONFIG: RaceConfig = { track: "bosque", laps: 2, damage: "arcade", ghost: false };
@@ -126,6 +130,8 @@ export const useRace = create<RaceState>(() => ({
   loaded: {},
   loadStart: 0,
   hostLobby: false,
+  paused: false,
+  resumeAt: null,
 }));
 
 /** Reloj en vivo (s), sin re-renderizar React. */
@@ -267,6 +273,32 @@ export function restartRace() {
   send({ k: "start", grid: s.solo ? [me()] : sessionIds(), config: s.config, env: randomEnv(), cars: { ...s.cars, [me()]: s.myCar } });
 }
 
+/** Segundos de cuenta regresiva al reanudar. */
+export const RESUME_COUNTDOWN = 3;
+let pausedAt = 0;
+
+/** Pausar / reanudar (anfitrión para todos; en la contrarreloj, uno mismo). */
+export function togglePause() {
+  const s = useRace.getState();
+  if (s.stage !== "running" || !isHost() || s.resumeAt !== null) return;
+  send({ k: "pause", v: !s.paused });
+}
+
+/** Lo llama OnlineRace cada fotograma con la carrera en pausa: suelta los coches al acabar la cuenta. */
+export function pauseTick() {
+  const s = useRace.getState();
+  if (!s.paused) return false;
+  if (s.resumeAt !== null && performance.now() >= s.resumeAt) {
+    // El tiempo en pausa no cuenta para el margen de llegada.
+    const paused = performance.now() - pausedAt;
+    useRace.setState({ paused: false, resumeAt: null, firstFinishAt: s.firstFinishAt !== null ? s.firstFinishAt + paused : null });
+    carState.frozen = false;
+    return false;
+  }
+  carState.frozen = true;
+  return true;
+}
+
 /** Pasar ya a la votación (sin esperar a que acabe el podio). */
 export function goVote() {
   if (useRace.getState().stage !== "results") return;
@@ -318,7 +350,7 @@ function resetLocal() {
   setRaceCar(null);
   cameraControl.drone.active = false;
   cameraControl.drone.target = null;
-  useRace.setState({ stage: "off", solo: false, ready: {}, inLobby: {}, progress: {}, results: [], firstFinishAt: null, next: 0, lap: 1, votes: {}, grid: [], newBest: false });
+  useRace.setState({ stage: "off", solo: false, paused: false, resumeAt: null, ready: {}, inLobby: {}, progress: {}, results: [], firstFinishAt: null, next: 0, lap: 1, votes: {}, grid: [], newBest: false });
   carState.frozen = false;
   carState.respawnPoint = null;
   carState.respawnDelay = null;
@@ -357,7 +389,7 @@ function beginLoading(grid: string[], config: RaceConfig, env: Env | undefined, 
   cameraControl.drone.active = false;
   cameraControl.drone.target = null;
   carState.frozen = true;
-  useRace.setState({ stage: "loading", config, grid, cars: { ...s.cars, ...cars }, loaded: {}, loadStart: performance.now(), progress, next: 0, lap: 1, results: [], firstFinishAt: null, env: env ?? null, votes: {}, newBest: false });
+  useRace.setState({ stage: "loading", config, grid, cars: { ...s.cars, ...cars }, loaded: {}, loadStart: performance.now(), progress, next: 0, lap: 1, results: [], firstFinishAt: null, env: env ?? null, votes: {}, newBest: false, paused: false, resumeAt: null });
   raceClock.time = 0;
   // Dejar que se pinte la pantalla de carga antes del trabajo pesado.
   setTimeout(() => {
@@ -368,6 +400,7 @@ function beginLoading(grid: string[], config: RaceConfig, env: Env | undefined, 
       applyEnv(env);
     }
     setRaceCar(cars[mine] ?? s.myCar);
+    setArenaTrack(config.track);
     enterArena();
     const slot = gridSlot(TRACKS[config.track], Math.max(0, grid.indexOf(mine)));
     carState.respawnPoint = slot;
@@ -495,10 +528,8 @@ export function raceTick() {
     const all = ids.every((id) => s.loaded[id]);
     if ((all && s.loaded[me()]) || performance.now() - s.loadStart > LOAD_TIMEOUT * 1000) send({ k: "go" });
   } else if (s.stage === "running") finishCheck();
-  else if (s.stage === "results" && !s.solo && performance.now() > s.phaseEndsAt) {
-    if (isHost()) send({ k: "voteopen" });
-    else enterVote();
-  } else if (s.stage === "vote" && isHost()) {
+  // (En sala, después del podio decide el anfitrión: repetir, otra pista o terminar. Ya no hay votación automática.)
+  else if (s.stage === "vote" && isHost() && !s.solo) {
     const ids = sessionIds();
     const all = ids.length > 0 && ids.every((id) => s.votes[id]);
     if (all || performance.now() > s.phaseEndsAt) resolveVote();
@@ -550,7 +581,8 @@ function handle(e: MPEvent, local = false) {
   switch (d.k) {
     case "lobby":
       if (!e.host || !d.config || !validTrack(d.config.track)) return;
-      if (!s.solo && s.stage !== "off" && s.stage !== "lobby") return;
+      // También desde el podio: el anfitrión eligió "Otra pista" y vuelven todos a la sala de espera.
+      if (!s.solo && s.stage !== "off" && s.stage !== "lobby" && s.stage !== "results" && s.stage !== "vote") return;
       joinHostLobby(d.config, s.stage === "off" || s.solo);
       return;
     case "invite":
@@ -611,6 +643,15 @@ function handle(e: MPEvent, local = false) {
       return;
     case "go":
       if (e.host) beginCountdown();
+      return;
+    case "pause":
+      if (!e.host || s.stage !== "running") return;
+      if (d.v) {
+        pausedAt = performance.now();
+        carState.frozen = true;
+        useRace.setState({ paused: true, resumeAt: null });
+        useGame.getState().showNotice(s.solo ? "⏸️ Pausa" : "⏸️ El anfitrión pausó la carrera", 2000);
+      } else if (s.paused) useRace.setState({ resumeAt: performance.now() + RESUME_COUNTDOWN * 1000 });
       return;
     case "voteopen":
       if (e.host) enterVote();
