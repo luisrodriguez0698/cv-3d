@@ -6,6 +6,7 @@ import { carState } from "@/lib/carState";
 import { ISLAND_RADIUS, LOOKOUT, PLAZA_RADIUS, RADIAL_ROADS, RING_RADIUS, RIVER, SIERRA, SIERRA_ROAD, SIERRA_TRAIL, SUMMIT, TRAIL, ZONES, DESERT, DESERT_ROAD, MESAS, OASIS } from "@/lib/world";
 import { useGame } from "@/store/useGame";
 import { MISSION, useProgress } from "@/store/useProgress";
+import { remote, useMP } from "@/lib/multiplayer";
 
 const DEFAULT_SIZE = 168;
 const WORLD = ISLAND_RADIUS + 12;
@@ -162,6 +163,18 @@ export default function Minimap({ size = DEFAULT_SIZE }: { size?: number }) {
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(z.name[0]!, X(z.position[0]), Y(z.position[1]) + 0.5);
+      }
+      // Otros jugadores de la sala.
+      for (const pl of useMP.getState().players) {
+        const last = remote.get(pl.id)?.at(-1);
+        if (!last) continue;
+        ctx.fillStyle = pl.color;
+        ctx.beginPath();
+        ctx.arc(X(last.d[0]!), Y(last.d[2]!), 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#1a1624";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
       }
       // Ruta GPS hacia el objetivo.
       if (routeState.active && routeState.points.length > 1) {

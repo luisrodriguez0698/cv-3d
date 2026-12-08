@@ -21,6 +21,9 @@ export const carState = {
   steer: 0,
   /** Freno de mano echado (palanca del interior). */
   handbrake: false,
+  /** Direccionales encendidas en este instante (para enviarlas a los demás jugadores). */
+  blinkL: false,
+  blinkR: false,
   /** Posiciones mundiales de las ruedas traseras (para humo). */
   rearWheels: [new Vector3(), new Vector3()] as const,
   /** Posición mundial del motor (humo/fuego cuando está dañado). */

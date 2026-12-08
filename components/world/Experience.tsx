@@ -23,6 +23,7 @@ import Creek from "./Creek";
 import MudPits from "./MudPits";
 import Sierra from "./Sierra";
 import Desert from "./Desert";
+import RemoteCars from "./RemoteCars";
 import TrafficLights from "./TrafficLights";
 import Wildlife from "./Wildlife";
 import Atmosphere from "./Atmosphere";
@@ -63,6 +64,7 @@ function World() {
           <Sierra />
           <TrafficLights />
           <Car />
+          <RemoteCars />
           <ReadySignal />
         </Physics>
       </Suspense>

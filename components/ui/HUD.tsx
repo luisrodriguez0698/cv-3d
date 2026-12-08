@@ -6,6 +6,7 @@ import { useGame } from "@/store/useGame";
 import { ZONES, zoneById } from "@/lib/world";
 import { interactableById } from "@/lib/zones";
 import Minimap from "./Minimap";
+import { ChatOverlay, MultiplayerButton, MultiplayerPanel } from "./Multiplayer";
 import SkillToasts from "./SkillToasts";
 import SoundToggle from "./SoundToggle";
 import VehicleToggles, { EngineOffBanner, NoticeToast } from "./VehicleToggles";
@@ -250,6 +251,8 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
       <Intro />
       <EngineOffBanner />
       <NoticeToast />
+      <ChatOverlay touch={isTouch} />
+      <MultiplayerPanel />
       {destroyed && (
         <div className="absolute inset-x-0 top-1/3 flex justify-center">
           <p className="rounded-2xl bg-ink/90 px-6 py-4 text-center font-display text-2xl font-bold text-cream shadow-xl">
@@ -291,6 +294,7 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
             <VehicleToggles />
             <TourButton />
             <RallyButton />
+            <MultiplayerButton />
           </div>
           <div className="hidden sm:block">
             <Minimap />

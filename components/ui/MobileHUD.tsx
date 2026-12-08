@@ -17,6 +17,8 @@ import { TourButton } from "./TourCard";
 import { RallyButton } from "./RallyHUD";
 import { PhotoButton } from "./PhotoMode";
 import { cv } from "@/data/cv";
+import { MultiplayerButton } from "./Multiplayer";
+import { useMP } from "@/lib/multiplayer";
 
 const MENU_ID = "menu";
 
@@ -88,6 +90,9 @@ function MobileMenu() {
         <div className="grid gap-2">
           <TourButton className="w-full justify-center py-2.5 text-base" onStart={close} />
           <RallyButton className="w-full justify-center py-2.5 text-base" onStart={close} />
+          <div onClickCapture={close}>
+            <MultiplayerButton className="w-full justify-center py-2.5 text-base" />
+          </div>
         </div>
 
         <p className="mt-4 mb-2 text-[11px] font-bold tracking-wider text-ink/50 uppercase">Coche y ambiente</p>
@@ -160,6 +165,13 @@ function MobileMenu() {
   );
 }
 
+/** Código de la sala (si estás en línea): abre el panel de la sala. */
+function MobileRoomChip() {
+  const online = useMP((s) => s.status === "online");
+  if (!online) return null;
+  return <MultiplayerButton className="pointer-events-auto origin-top scale-90" />;
+}
+
 /** Interfaz para móvil en horizontal. Los mensajes comunes (avisos, prompts) los pone el HUD. */
 export default function MobileHUD({ zonePill }: { zonePill: React.ReactNode }) {
   const setOpenPanel = useGame((s) => s.setOpenPanel);
@@ -174,6 +186,7 @@ export default function MobileHUD({ zonePill }: { zonePill: React.ReactNode }) {
           <div className="origin-left scale-90">{zonePill}</div>
         </div>
         <MissionChip />
+        <MobileRoomChip />
         <button
           type="button"
           onClick={() => setOpenPanel(MENU_ID)}

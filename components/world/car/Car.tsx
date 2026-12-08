@@ -29,6 +29,7 @@ import { autopilot, input, parking, sampleInput } from "@/lib/input";
 import { GEAR_FORCE, IDLE, LOW_RANGE, MAX_GEAR, clutchRpm, drivetrain, gearLabel, setGear, torqueAt, wheelRpm } from "@/lib/drivetrain";
 import { useGame } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
+import { useMP } from "@/lib/multiplayer";
 import { DESERT_SPAWN, RALLY, SIERRA_SPAWN, SPAWN, ZONES, ZONE_PAD_RADIUS, isOnRoad, mudAt, spawnForZone } from "@/lib/world";
 import { heightAt, waterAt } from "@/lib/terrain";
 import { useRally } from "@/store/useRally";
@@ -248,6 +249,14 @@ export default function Car() {
   // Objetivos de los faros: puntos delante del coche (hijos del chasis).
   const spotTargets = useMemo(() => [new Object3D(), new Object3D()], []);
   const m = useCarMaterials();
+  // Pintura elegida en el panel de la sala (también la ven los demás jugadores).
+  useEffect(() => {
+    const apply = (c: string) => m.paint.color.set(c || PAINT_COLOR);
+    apply(useMP.getState().color);
+    return useMP.subscribe((s, prev) => {
+      if (s.color !== prev.color) apply(s.color);
+    });
+  }, [m]);
   const addDebris = useWorld((s) => s.addDebris);
 
   // Estado de daños (mutable, fuera de React).
@@ -298,7 +307,7 @@ export default function Car() {
     }
     d.broken.clear();
     d.region = { front: 0, rear: 0, left: 0, right: 0 };
-    m.paint.color.set(PAINT_COLOR);
+    m.paint.color.set(useMP.getState().color || PAINT_COLOR);
     for (const panes of Object.values(glass))
       for (const pane of panes) {
         pane.visible = true;
@@ -823,6 +832,8 @@ export default function Car() {
     }
     const onL = on && (hazards || bk.side > 0);
     const onR = on && (hazards || bk.side < 0);
+    carState.blinkL = onL;
+    carState.blinkR = onR;
     m.blinkL.emissiveIntensity = onL ? 2 : 0.25;
     m.blinkR.emissiveIntensity = onR ? 2 : 0.25;
     // Halo ámbar (delante y detrás): se distingue aunque estén puestas las luces o se frene.
@@ -1009,7 +1020,8 @@ export default function Car() {
         name="car"
         onCollisionEnter={(payload) => {
           // Chocar contra algo que se mueve (árbol derribado, cajas, ladrillos, piezas) es un golpe "blando".
-          if (payload.other.rigidBody?.isDynamic()) carState.softHitUntil = performance.now() + 300;
+          // Otros jugadores: también golpe blando (chocar entre amigos no destroza el coche).
+          if (payload.other.rigidBody?.isDynamic() || payload.other.rigidBodyObject?.name === "remote-car") carState.softHitUntil = performance.now() + 300;
         }}
       >
         {/* Carrocería. Centro de masa bajo (≈0.6 m sobre el suelo): el coche apenas se inclina en las curvas. */}

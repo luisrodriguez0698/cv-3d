@@ -32,6 +32,7 @@ import { useRally } from "@/store/useRally";
 import { wildlifeDebug } from "@/components/world/Wildlife";
 import { drivetrain } from "@/lib/drivetrain";
 import { trafficDebug } from "@/lib/traffic";
+import { joinRoom, leaveRoom, normalizeCode, useMP } from "@/lib/multiplayer";
 
 // El mundo 3D solo existe en el navegador (WebGL + WASM): sin SSR.
 const Experience = dynamic(() => import("./Experience"), { ssr: false });
@@ -58,15 +59,29 @@ export default function DriveClient() {
     useGame.setState({ intro: skipIntro ? "done" : "pending", quality: detectQuality(), phase: "loading", openPanel: null, photoMode: false, teleportTo: null, engineOn: true, engineReadyAt: 0, lightsOn: useGame.getState().timeOfDay === 2, hazards: false, blinker: 0, underglow: useGame.getState().timeOfDay === 2 ? 1 : 0, demo: null, demoReturnPanel: null, raining: false });
     // La fuente de los carteles debe estar cargada antes de dibujar las texturas.
     void ensureCanvasFont().then(() => setReady(true));
+    // Multijugador: identidad guardada y, si el enlace trae ?sala=CODIGO, entrar directo.
+    useMP.getState().hydrate();
+    const sala = normalizeCode(params.get("sala") ?? "");
+    if (sala.length >= 4) {
+      joinRoom(sala);
+      useMP.getState().setPanelOpen(true);
+    }
     // Herramientas de prueba: /drive?debug expone el estado en window.__cv.
     if (new URLSearchParams(window.location.search).has("debug")) {
-      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug };
+      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug, mp: useMP };
     }
   }, []);
 
   const onKey = useCallback((code: string) => {
     const game = useGame.getState();
     if (game.demo) return; // con una demo abierta, el teclado es de la demo
+    // Enter abre el chat de la sala.
+    const mp = useMP.getState();
+    if (code === "Enter" && mp.status === "online" && !game.openPanel && !mp.panelOpen) {
+      mp.setChatOpen(true);
+      return;
+    }
+    if (mp.panelOpen) return; // con el panel de la sala abierto, el teclado es suyo
     if (code === "KeyH") setHelpVisible((v) => !v);
     if (code === "KeyC") recenterCamera();
     if (code === "KeyM") gameAudio.setMuted(!gameAudio.muted);
@@ -143,6 +158,7 @@ export default function DriveClient() {
       window.removeEventListener("keydown", unlock);
       window.removeEventListener("pointerdown", unlock);
       gameAudio.stop();
+      leaveRoom();
     };
   }, []);
 

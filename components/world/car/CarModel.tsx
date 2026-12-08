@@ -28,7 +28,8 @@ export const PAINT_COLOR = "#e8573f";
  */
 export const mudUniforms = { uDirt: { value: 0 }, uCarInv: { value: new Matrix4() } };
 
-function withMud<T extends MeshStandardMaterial>(m: T): T {
+function withMud<T extends MeshStandardMaterial>(m: T, enabled = true): T {
+  if (!enabled) return m;
   m.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
     shader.uniforms.uDirt = mudUniforms.uDirt;
     shader.uniforms.uCarInv = mudUniforms.uCarInv;
@@ -69,22 +70,30 @@ function withMud<T extends MeshStandardMaterial>(m: T): T {
 }
 
 /** Materiales del coche: compartidos para que el coche tenga pocas draw calls. */
-export function useCarMaterials(color = PAINT_COLOR) {
+export function useCarMaterials(color = PAINT_COLOR, mud = true) {
   return useMemo(
-    () => ({
+    () => buildCarMaterials(color, mud),
+    [color, mud],
+  );
+}
+
+/** Materiales del coche; `mud` = false para los coches de otros jugadores (el lodo es del coche propio). */
+export function buildCarMaterials(color = PAINT_COLOR, mud = true) {
+  const withMudOpt = <T extends MeshStandardMaterial>(x: T) => withMud(x, mud);
+  return ({
       // Pintura satinada de 4x4 clásica (menos "deportiva" que el barniz brillante).
-      paint: withMud(new MeshPhysicalMaterial({ color, roughness: 0.52, metalness: 0.08, clearcoat: 0.35, clearcoatRoughness: 0.4 })),
-      accent: withMud(new MeshPhysicalMaterial({ color: "#f4eee2", roughness: 0.5, clearcoat: 0.3 })),
+      paint: withMudOpt(new MeshPhysicalMaterial({ color, roughness: 0.52, metalness: 0.08, clearcoat: 0.35, clearcoatRoughness: 0.4 })),
+      accent: withMudOpt(new MeshPhysicalMaterial({ color: "#f4eee2", roughness: 0.5, clearcoat: 0.3 })),
       // Cristal transparente (se ve el interior). Sin depthWrite para no tapar lo que hay detrás.
       glass: new MeshPhysicalMaterial({ color: GLASS_COLOR, roughness: 0.05, metalness: 0.2, clearcoat: 1, transparent: true, opacity: 0.22, depthWrite: false }),
       // Cristal estrellado: grietas blancas sobre el tinte.
       glassCracked: new MeshStandardMaterial({ map: crackTexture(), roughness: 0.2, metalness: 0.1, transparent: true, depthWrite: false }),
-      trim: withMud(new MeshStandardMaterial({ color: "#26232b", roughness: 0.8, metalness: 0.1 })),
-      steel: withMud(new MeshStandardMaterial({ color: "#4a4852", roughness: 0.45, metalness: 0.7 })),
+      trim: withMudOpt(new MeshStandardMaterial({ color: "#26232b", roughness: 0.8, metalness: 0.1 })),
+      steel: withMudOpt(new MeshStandardMaterial({ color: "#4a4852", roughness: 0.45, metalness: 0.7 })),
       chrome: new MeshStandardMaterial({ color: "#d4d7dd", roughness: 0.22, metalness: 0.9 }),
-      tire: withMud(new MeshStandardMaterial({ color: "#1c1b20", roughness: 0.95, flatShading: true })),
-      rim: withMud(new MeshStandardMaterial({ color: "#efe9dc", roughness: 0.45, metalness: 0.3 })),
-      red: withMud(new MeshStandardMaterial({ color: "#d42a2a", roughness: 0.5 })),
+      tire: withMudOpt(new MeshStandardMaterial({ color: "#1c1b20", roughness: 0.95, flatShading: true })),
+      rim: withMudOpt(new MeshStandardMaterial({ color: "#efe9dc", roughness: 0.45, metalness: 0.3 })),
+      red: withMudOpt(new MeshStandardMaterial({ color: "#d42a2a", roughness: 0.5 })),
       // Direccionales: un material por lado (+X es la izquierda del conductor) para que parpadeen.
       // Ámbar saturado: con más intensidad el color se "quemaba" a amarillo casi blanco.
       blinkL: new MeshStandardMaterial({ color: "#7a4a10", emissive: "#ff8000", emissiveIntensity: 0.25, toneMapped: false }),
@@ -99,12 +108,10 @@ export function useCarMaterials(color = PAINT_COLOR) {
       fabric: new MeshStandardMaterial({ color: "#6b655c", roughness: 0.95 }),
       seat: new MeshStandardMaterial({ color: "#4a3b2e", roughness: 0.85 }),
       dash: new MeshStandardMaterial({ color: "#2c2a2e", roughness: 0.75 }),
-    }),
-    [color],
-  );
+    });
 }
 
-export type CarMaterials = ReturnType<typeof useCarMaterials>;
+export type CarMaterials = ReturnType<typeof buildCarMaterials>;
 
 export const GLASS_COLOR = "#5d7e99";
 
@@ -204,6 +211,8 @@ interface CarBodyProps {
   parts: PartRefs;
   dents: DentRefs;
   glass: GlassRefs;
+  /** Espejo lateral que refleja de verdad (solo el coche propio: la cámara del espejo es única). */
+  mirror?: boolean;
 }
 
 // Geometrías compartidas de accesorios.
@@ -231,7 +240,7 @@ export const CABIN_Z = 0.7 - CABIN_LEN / 2;
  * Carrocería cuadrada, techo blanco, faros redondos, cabrestante, portaequipajes con carga,
  * snorkel, antena con banderín y llanta de refacción en la puerta trasera.
  */
-export function CarBody({ m, parts, dents, glass }: CarBodyProps) {
+export function CarBody({ m, parts, dents, glass, mirror = true }: CarBodyProps) {
   const part = (name: PartName) => (el: Object3D | null) => void (parts[name] = el);
   const dent = (el: Mesh | null) => {
     if (el && !dents.includes(el)) dents.push(el);
@@ -531,7 +540,7 @@ export function CarBody({ m, parts, dents, glass }: CarBodyProps) {
               <boxGeometry args={[0.13, 0.18, 0.006]} />
             </mesh>
             {/* Espejo del conductor: refleja de verdad en la vista interior */}
-            {s === 1 && (
+            {s === 1 && mirror && (
               <>
                 <mesh position={[0, 0, -0.0295]} rotation-y={Math.PI} material={mirrors.side.material}>
                   <planeGeometry args={[0.13, 0.18]} />
