@@ -20,14 +20,19 @@ import { updateVoiceSpatial } from "@/lib/voice";
 import { applyCarColors, CarBody, WHEEL_RADIUS, WHEEL_Z, Wheel, buildCarMaterials, type DentRefs, type GlassRefs, type PartRefs } from "./car/CarModel";
 
 /**
- * Coches de los demás jugadores de la sala. Se dibujan con un pequeño retraso (INTERP_DELAY) para
- * interpolar entre los dos últimos estados recibidos y que se muevan suaves aunque lleguen a saltos.
+ * Coches de los demás jugadores de la sala. Se dibujan donde están AHORA (predicción): último estado
+ * recibido + su velocidad × lo que tardó en llegar (latencia). Así, al chocar, el coche está de verdad
+ * donde lo ves (antes se dibujaba ~0.3 s en el pasado y el golpe llegaba "desde lejos" y tarde).
+ * Cuando llega un estado nuevo, el error de la predicción se corrige suave en ~0.1 s.
  * Son cuerpos cinemáticos: se puede chocar contra ellos. También envía el estado del coche propio.
  */
 
-/** Envíos por segundo del estado propio (al estar parado, uno por segundo). */
+/** Envíos por segundo del estado propio (al estar parado, uno por segundo). Con la predicción, 12 bastan. */
 const SEND_HZ = 12;
-const INTERP_DELAY = 140;
+/** Máximo que se predice hacia delante (s): más allá, mejor esperar al siguiente estado. */
+const MAX_PREDICT = 0.35;
+/** Tiempo (s) en que se absorbe el error al llegar un estado nuevo. */
+const SMOOTH = 0.1;
 const WHEELS: [number, number, number][] = [
   [-0.96, 0.28, WHEEL_Z.front],
   [0.96, 0.28, WHEEL_Z.front],
@@ -69,6 +74,7 @@ function StateSender() {
       (hornPressed() && !carState.destroyed ? FLAG.horn : 0) |
       (game.engineOn && !carState.destroyed ? FLAG.engine : 0);
     const d = [r2(p.x), r2(p.y), r2(p.z), r3(q.x), r3(q.y), r3(q.z), r3(q.w), Math.round(carState.speed * 10) / 10, r2(carState.steer), flags, r2(drivetrain.rpm ?? 0), useMP.getState().ping ?? 0];
+    // (El servidor acepta hasta 12 números: la velocidad y el giro los estima quien recibe.)
     // Parado y sin cambios: basta con un envío por segundo (ahorra mensajes del plan gratuito).
     const same = last.current.length === d.length && d.every((v, i) => v === last.current[i]);
     if (same && idle.current < 1) return;
@@ -119,6 +125,12 @@ const _a = new Vector3();
 const _b = new Vector3();
 const _qa = new Quaternion();
 const _qb = new Quaternion();
+const _qSpin = new Quaternion();
+const _target = new Vector3();
+const _targetQ = new Quaternion();
+const _qIdent = new Quaternion();
+const _UP = new Vector3(0, 1, 0);
+const _fwd = new Vector3();
 
 function RemoteCar({ player }: { player: RemotePlayer }) {
   const cfg = useMemo(() => decodeCar(player.car), [player.car]);
@@ -139,6 +151,8 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
   const lastLocal = useMemo(() => new Vector3(), []);
   const pos = useMemo(() => new Vector3(0, -200, 0), []);
   const quat = useMemo(() => new Quaternion(), []);
+  /** Corrección pendiente (posición y giro) de la predicción anterior, que se desvanece sola. */
+  const pred = useMemo(() => ({ at: -1, off: new Vector3(), rot: new Quaternion(), vx: 0, vy: 0, vz: 0, w: 0, shown: false }), []);
   const glowMats = useMemo(
     () => ({
       head: new MeshBasicMaterial({ map: glowTexture(), color: "#fff1d6", transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, toneMapped: false }),
@@ -175,27 +189,65 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
       if (v) v.visible = false;
       return;
     }
-    // Interpolación entre los dos estados que rodean "ahora - retraso".
-    const t = performance.now() - INTERP_DELAY;
-    let a = buf[0]!;
-    let b = buf[buf.length - 1]!;
-    for (let i = buf.length - 1; i > 0; i--) {
-      if (buf[i - 1]!.at <= t) {
-        a = buf[i - 1]!;
-        b = buf[i]!;
-        break;
-      }
-    }
-    const k = b.at > a.at ? Math.min(1, Math.max(0, (t - a.at) / (b.at - a.at))) : 1;
+    // Predicción: último estado + su velocidad × (lo que lleva aquí + lo que tardó en llegar).
+    const now = performance.now();
+    const b = buf[buf.length - 1]!;
+    const a = buf.length > 1 ? buf[buf.length - 2]! : b;
     const da = a.d;
     const db = b.d;
     _a.set(da[0]!, da[1]!, da[2]!);
     _b.set(db[0]!, db[1]!, db[2]!);
     const jump = _a.distanceToSquared(_b) > 400; // teletransporte: sin deslizarse por el mapa
-    pos.copy(jump ? _b : _a.lerp(_b, k));
-    _qa.set(da[3]!, da[4]!, da[5]!, da[6]!).normalize();
-    _qb.set(db[3]!, db[4]!, db[5]!, db[6]!).normalize();
-    quat.copy(jump ? _qb : _qa.slerp(_qb, k));
+    const fresh = b.at !== pred.at;
+    if (fresh) {
+      // Velocidad y giro estimados con los dos últimos estados (d[12..15] por si algún día se mandan).
+      // Base de ~150 ms (no solo los dos últimos): los paquetes llegan a veces amontonados y
+      // con solo dos la velocidad saldría muy ruidosa.
+      let o = buf.length - 2;
+      while (o > 0 && b.at - buf[o]!.at < 150) o--;
+      const ref = buf[Math.max(0, o)]!;
+      const dr = ref.d;
+      const span = (b.at - ref.at) / 1000;
+      const est = span > 0.04 && !jump && (db[0]! - dr[0]!) ** 2 + (db[2]! - dr[2]!) ** 2 < 900;
+      pred.vx = db[12] ?? (est ? (db[0]! - dr[0]!) / span : 0);
+      pred.vy = db[13] ?? (est ? Math.max(-15, Math.min(15, (db[1]! - dr[1]!) / span)) : 0);
+      pred.vz = db[14] ?? (est ? (db[2]! - dr[2]!) / span : 0);
+      if (db[15] !== undefined) pred.w = db[15];
+      else if (est) {
+        _qa.set(dr[3]!, dr[4]!, dr[5]!, dr[6]!).normalize();
+        _qb.set(db[3]!, db[4]!, db[5]!, db[6]!).normalize();
+        const ya = Math.atan2(_fwd.set(0, 0, 1).applyQuaternion(_qa).x, _fwd.z);
+        const yb = Math.atan2(_fwd.set(0, 0, 1).applyQuaternion(_qb).x, _fwd.z);
+        let dy = yb - ya;
+        dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+        pred.w = Math.max(-4, Math.min(4, dy / span));
+      } else pred.w = 0;
+    }
+    // Latencia de su envío a mí ≈ (su ida y vuelta + la mía) / 4 (ambos pasan por el servidor).
+    const myPing = useMP.getState().ping ?? 80;
+    const oneWay = ((db[11] || myPing) + myPing) / 4000;
+    const age = Math.min(MAX_PREDICT, (now - b.at) / 1000 + oneWay);
+    _target.set(db[0]! + pred.vx * age, db[1]! + Math.max(-3, Math.min(3, pred.vy * age)), db[2]! + pred.vz * age);
+    _targetQ.set(db[3]!, db[4]!, db[5]!, db[6]!).normalize();
+    _qSpin.setFromAxisAngle(_UP, pred.w * age);
+    _targetQ.premultiply(_qSpin);
+    if (fresh) {
+      // El error entre lo que se veía y la nueva predicción se absorbe poco a poco (sin tirones).
+      if (jump || !pred.shown || pos.distanceToSquared(_target) > 64) {
+        pred.off.set(0, 0, 0);
+        pred.rot.identity();
+      } else {
+        pred.off.copy(pos).sub(_target);
+        pred.rot.copy(quat).multiply(_qa.copy(_targetQ).invert());
+      }
+      pred.at = b.at;
+    }
+    const decay = Math.exp(-dt / SMOOTH);
+    pred.off.multiplyScalar(decay);
+    pred.rot.slerp(_qIdent, 1 - decay);
+    pos.copy(_target).add(pred.off);
+    quat.copy(pred.rot).multiply(_targetQ).normalize();
+    pred.shown = true;
     const speed = db[7] ?? 0;
     const steer = db[8] ?? 0;
     const flags = db[9] ?? 0;
@@ -215,12 +267,10 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     if (v) v.userData.ghost = want;
 
     const rb = body.current;
-    // Velocidad estimada (de los dos últimos estados) y peso: para los choques entre jugadores.
-    const span = (b.at - a.at) / 1000;
-    const mot = remoteMotion.get(player.id);
-    const vx = span > 0.02 && !jump ? (db[0]! - da[0]!) / span : (mot?.vx ?? 0);
-    const vz = span > 0.02 && !jump ? (db[2]! - da[2]!) / span : (mot?.vz ?? 0);
-    remoteMotion.set(player.id, { x: pos.x, y: pos.y, z: pos.z, vx, vz, mass: VEHICLES[cfg.type].tuning.chassisMass ?? 150 });
+    // Velocidad, rumbo y peso: para los choques entre jugadores (lib/carHits).
+    _fwd.set(0, 0, 1).applyQuaternion(quat);
+    const stopped = now - b.at > 1500 && (db[7] ?? 0) === 0;
+    remoteMotion.set(player.id, { x: pos.x, y: pos.y, z: pos.z, vx: stopped ? 0 : pred.vx, vz: stopped ? 0 : pred.vz, yaw: Math.atan2(_fwd.x, _fwd.z), mass: VEHICLES[cfg.type].tuning.chassisMass ?? 150 });
     if (rb && !remoteByHandle.has(rb.handle)) remoteByHandle.set(rb.handle, player.id);
     if (rb) {
       rb.setNextKinematicTranslation(pos);
@@ -228,7 +278,7 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     }
     // Lejos (o sin datos recientes) no se dibuja.
     const far = pos.distanceTo(carState.position) > 320;
-    const stale = performance.now() - b.at > 6000;
+    const stale = now - b.at > 6000;
     if (v) v.visible = !far && !stale;
     if (tag.current) tag.current.visible = !far && !stale && pos.distanceTo(carState.position) > 4 && useSettings.getState().nameTags;
     const destroyedNow = (flags & FLAG.destroyed) !== 0;

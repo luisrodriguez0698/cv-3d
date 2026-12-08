@@ -93,14 +93,18 @@ export function biomeWeights(lx: number, lz: number) {
 /** Relieve natural (sin pistas), coordenadas locales. */
 function baseHeight(lx: number, lz: number) {
   const w = biomeWeights(lx, lz);
+  // Solo se calcula el ruido de las zonas que pesan aquí (casi siempre una): mismo resultado, ~3× menos trabajo.
   // Bosque: lomas suaves.
-  const forest = fbm(lx / 180, lz / 180) * 16 + fbm(lx / 60, lz / 60, 2) * 3;
+  const forest = w.bosque > 0 ? fbm(lx / 180, lz / 180) * 16 + fbm(lx / 60, lz / 60, 2) * 3 : 0;
   // Cañón: dunas en crestas + mesetas planas de cima.
-  const dunes = Math.abs(Math.sin(lx / 38 + Math.sin(lz / 70) * 1.4)) * 4 + fbm(lx / 150, lz / 150) * 8;
-  const mesa = smooth(0.25, 0.32, fbm(lx / 120 + 9, lz / 120 - 4, 3)) * 18;
-  const canyon = dunes + mesa;
+  let canyon = 0;
+  if (w.canon > 0) {
+    const dunes = Math.abs(Math.sin(lx / 38 + Math.sin(lz / 70) * 1.4)) * 4 + fbm(lx / 150, lz / 150) * 8;
+    const mesa = smooth(0.25, 0.32, fbm(lx / 120 + 9, lz / 120 - 4, 3)) * 18;
+    canyon = dunes + mesa;
+  }
   // Montaña: relieve fuerte con crestas.
-  const ridge = (1 - Math.abs(fbm(lx / 220 + 3, lz / 220 + 1))) * 34 + fbm(lx / 70, lz / 70, 3) * 6 - 6;
+  const ridge = w.montana > 0 ? (1 - Math.abs(fbm(lx / 220 + 3, lz / 220 + 1))) * 34 + fbm(lx / 70, lz / 70, 3) * 6 - 6 : 0;
   let h = forest * w.bosque + canyon * w.canon + ridge * w.montana;
   // Borde del mapa: cordillera que lo encierra.
   const edge = Math.max(Math.abs(lx), Math.abs(lz));
@@ -235,34 +239,42 @@ function buildTrack(def: TrackDef): ArenaTrack {
   return { id: def.id, biome: def.biome, name: def.name, emoji: def.emoji, desc: def.desc, path, pathH, length, start: { position: path[s0]!, yaw }, checkpoints, jumps, fords };
 }
 
-// ── Rejilla de alturas (perezosa: solo se calcula al entrar al mundo de carreras) ──
+// ── Rejilla de alturas (perezosa, por bloques: solo se calcula la zona que se usa) ──
+//
+// Cada punto de la rejilla depende solo de su posición (relieve + distancia a los caminos cercanos
+// + vados), así que se calcula por bloques de 32×32 celdas cuando algo los pide: al cargar una pista
+// solo se construye su zona y no el mapa entero (antes ~0.5 s de congelón en PC y más en celular).
 
 let tracks: Record<ArenaTrackId, ArenaTrack> | null = null;
-let grid: Float32Array | null = null;
-/** Distancia al camino más cercano (para colores, árboles y bermas). */
-let roadDist: Float32Array | null = null;
 
 export function arenaTracks(): Record<ArenaTrackId, ArenaTrack> {
   if (!tracks) tracks = Object.fromEntries(DEFS.map((d) => [d.id, buildTrack(d)])) as Record<ArenaTrackId, ArenaTrack>;
   return tracks;
 }
 
-const idx = (col: number, row: number) => row * ARENA_GRID + col;
+const G = ARENA_GRID;
+const idx = (col: number, row: number) => row * G + col;
+const FLAT = ARENA.road + 1.5;
+const BERM = 11;
+/** Alcance de un tramo de camino sobre el terreno (tallado y bermas caben de sobra). */
+const REACH = ARENA.road + 18;
 
-function buildGrid() {
+// Tramos de camino agrupados en cubetas de BUCKET m (coordenadas locales), para consultar solo los cercanos.
+const BUCKET = 40;
+const NBK = Math.ceil(ARENA.size / BUCKET) + 1;
+let segs: Float64Array | null = null; // ax, az, bx, bz, ha, hb por tramo
+let buckets: Uint32Array[] | null = null;
+let fordList: { x: number; z: number; r: number; level: number }[] = [];
+
+const bucketOf = (l: number) => Math.min(NBK - 1, Math.max(0, Math.floor((l + ARENA_HALF) / BUCKET)));
+
+function ensureSegments() {
+  if (segs) return;
   const t = arenaTracks();
-  const G = ARENA_GRID;
-  const h = new Float32Array(G * G);
-  const dist = new Float32Array(G * G).fill(1e9);
-  const roadH = new Float32Array(G * G);
   const cx = ARENA.center[0];
   const cz = ARENA.center[1];
-  for (let row = 0; row < G; row++) {
-    const lz = -ARENA_HALF + row * ARENA.cell;
-    for (let col = 0; col < G; col++) h[idx(col, row)] = baseHeight(-ARENA_HALF + col * ARENA.cell, lz);
-  }
-  // Distancia a los caminos: se "pinta" cada tramo solo en las celdas cercanas (rápido).
-  const reach = ARENA.road + 18;
+  const data: number[] = [];
+  const lists: number[][] = Array.from({ length: NBK * NBK }, () => []);
   for (const tr of Object.values(t)) {
     const n = tr.path.length;
     for (let i = 0; i < n; i++) {
@@ -270,74 +282,93 @@ function buildGrid() {
       const az = tr.path[i]![1] - cz;
       const bx = tr.path[(i + 1) % n]![0] - cx;
       const bz = tr.path[(i + 1) % n]![1] - cz;
-      const ha = tr.pathH[i]!;
-      const hb = tr.pathH[(i + 1) % n]!;
-      const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach + ARENA_HALF) / ARENA.cell));
-      const c1 = Math.min(G - 1, Math.ceil((Math.max(ax, bx) + reach + ARENA_HALF) / ARENA.cell));
-      const r0 = Math.max(0, Math.floor((Math.min(az, bz) - reach + ARENA_HALF) / ARENA.cell));
-      const r1 = Math.min(G - 1, Math.ceil((Math.max(az, bz) + reach + ARENA_HALF) / ARENA.cell));
-      const dx = bx - ax;
-      const dz = bz - az;
-      const len2 = dx * dx + dz * dz || 1;
-      for (let row = r0; row <= r1; row++) {
-        const pz = -ARENA_HALF + row * ARENA.cell;
-        for (let col = c0; col <= c1; col++) {
-          const px = -ARENA_HALF + col * ARENA.cell;
-          const s = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / len2));
-          const d = Math.hypot(px - (ax + dx * s), pz - (az + dz * s));
-          const k = idx(col, row);
-          if (d < dist[k]!) {
-            dist[k] = d;
-            roadH[k] = ha + (hb - ha) * s;
-          }
-        }
-      }
+      const k = data.length / 6;
+      data.push(ax, az, bx, bz, tr.pathH[i]!, tr.pathH[(i + 1) % n]!);
+      for (let q = bucketOf(Math.min(az, bz) - REACH); q <= bucketOf(Math.max(az, bz) + REACH); q++)
+        for (let p = bucketOf(Math.min(ax, bx) - REACH); p <= bucketOf(Math.max(ax, bx) + REACH); p++) lists[q * NBK + p]!.push(k);
+    }
+  }
+  segs = Float64Array.from(data);
+  buckets = lists.map((l) => Uint32Array.from(l));
+  fordList = Object.values(t).flatMap((tr) => tr.fords.map((f) => ({ x: f.position[0] - cx, z: f.position[1] - cz, r: f.radius, level: f.level })));
+}
+
+/** Altura y distancia al camino en un punto (coordenadas locales), exactas (sin interpolar). */
+const _pt = { h: 0, d: 0 };
+function evalPoint(lx: number, lz: number) {
+  let h = baseHeight(lx, lz);
+  // Distancia al camino más cercano (solo tramos de la cubeta).
+  let d = 1e9;
+  let rh = 0;
+  const list = buckets![bucketOf(lz) * NBK + bucketOf(lx)]!;
+  const sg = segs!;
+  for (let i = 0; i < list.length; i++) {
+    const o = list[i]! * 6;
+    const ax = sg[o]!, az = sg[o + 1]!;
+    const dx = sg[o + 2]! - ax;
+    const dz = sg[o + 3]! - az;
+    const len2 = dx * dx + dz * dz || 1;
+    const s = Math.max(0, Math.min(1, ((lx - ax) * dx + (lz - az) * dz) / len2));
+    const dd = Math.hypot(lx - (ax + dx * s), lz - (az + dz * s));
+    if (dd < d) {
+      d = dd;
+      rh = sg[o + 4]! + (sg[o + 5]! - sg[o + 4]!) * s;
     }
   }
   // Tallado: camino plano, arcén, berma y transición al terreno.
-  const flat = ARENA.road + 1.5;
-  const berm = 11;
-  for (let k = 0; k < G * G; k++) {
-    const d = dist[k]!;
-    if (d > flat + berm + 4) continue;
-    const rh = roadH[k]!;
-    if (d <= flat) {
-      h[k] = rh;
-      continue;
-    }
-    const x = (d - flat) / berm;
-    const blend = smooth(0, 1, x);
+  if (d <= FLAT) h = rh;
+  else if (d <= FLAT + BERM + 4) {
+    const x = (d - FLAT) / BERM;
     const bump = x < 0.7 ? Math.sin((x / 0.7) * Math.PI) * 1.5 : 0;
-    h[k] = lerp(rh, h[k]!, blend) + bump;
+    h = lerp(rh, h, smooth(0, 1, x)) + bump;
   }
-  // Charcas de los vados (el camino ya baja; alrededor se hace un cuenco con agua).
-  for (const tr of Object.values(t))
-    for (const f of tr.fords) {
-      const fx = f.position[0] - cx;
-      const fz = f.position[1] - cz;
-      const c0 = Math.max(0, Math.floor((fx - f.radius + ARENA_HALF) / ARENA.cell));
-      const c1 = Math.min(G - 1, Math.ceil((fx + f.radius + ARENA_HALF) / ARENA.cell));
-      const r0 = Math.max(0, Math.floor((fz - f.radius + ARENA_HALF) / ARENA.cell));
-      const r1 = Math.min(G - 1, Math.ceil((fz + f.radius + ARENA_HALF) / ARENA.cell));
-      for (let row = r0; row <= r1; row++)
-        for (let col = c0; col <= c1; col++) {
-          const k = idx(col, row);
-          const d = Math.hypot(-ARENA_HALF + col * ARENA.cell - fx, -ARENA_HALF + row * ARENA.cell - fz);
-          if (d > f.radius) continue;
-          const bowl = f.level - 1.4 * (1 - (d / f.radius) ** 2);
-          // El camino se queda como está (vado); el resto se hunde.
-          if (dist[k]! > flat) h[k] = Math.min(h[k]!, bowl);
-        }
-    }
-  grid = h;
-  roadDist = dist;
+  // Charcas de los vados (el camino se queda como está; alrededor se hace un cuenco con agua).
+  for (const f of fordList) {
+    const fd = Math.hypot(lx - f.x, lz - f.z);
+    if (fd <= f.r && d > FLAT) h = Math.min(h, f.level - 1.4 * (1 - (fd / f.r) ** 2));
+  }
+  _pt.h = h;
+  _pt.d = d;
+  return _pt;
 }
 
-export function arenaReady() {
-  return grid !== null;
+const BLOCK = 32;
+const NB = Math.ceil(G / BLOCK);
+let grid: Float32Array | null = null;
+/** Distancia al camino más cercano (para colores, árboles y bermas). */
+let roadDist: Float32Array | null = null;
+let done: Uint8Array | null = null;
+
+function computeBlock(bx: number, bz: number) {
+  const c1 = Math.min(G, (bx + 1) * BLOCK);
+  const r1 = Math.min(G, (bz + 1) * BLOCK);
+  for (let row = bz * BLOCK; row < r1; row++) {
+    const lz = -ARENA_HALF + row * ARENA.cell;
+    for (let col = bx * BLOCK; col < c1; col++) {
+      const p = evalPoint(-ARENA_HALF + col * ARENA.cell, lz);
+      const k = idx(col, row);
+      grid![k] = p.h;
+      roadDist![k] = p.d;
+    }
+  }
+  done![bz * NB + bx] = 1;
 }
+
+/** Prepara trazados e índices (barato). La rejilla se llena sola, por bloques, cuando se consulta. */
 export function ensureArena() {
-  if (!grid) buildGrid();
+  if (grid) return;
+  ensureSegments();
+  grid = new Float32Array(G * G);
+  roadDist = new Float32Array(G * G);
+  done = new Uint8Array(NB * NB);
+}
+
+/** Calcula los bloques que cubren las celdas [c0..c1]×[r0..r1]. */
+function ensureCells(c0: number, c1: number, r0: number, r1: number) {
+  ensureArena();
+  const b0 = Math.max(0, Math.floor(c0 / BLOCK)), b1 = Math.min(NB - 1, Math.floor(c1 / BLOCK));
+  const q0 = Math.max(0, Math.floor(r0 / BLOCK)), q1 = Math.min(NB - 1, Math.floor(r1 / BLOCK));
+  for (let q = q0; q <= q1; q++) for (let b = b0; b <= b1; b++) if (!done![q * NB + b]) computeBlock(b, q);
 }
 
 /** ¿(x, z) del mundo cae dentro del mapa de carreras? */
@@ -345,11 +376,13 @@ export function inArena(x: number, z: number) {
   return Math.abs(x - ARENA.center[0]) <= ARENA_HALF + 200 && Math.abs(z - ARENA.center[1]) <= ARENA_HALF + 200;
 }
 
-function sample(arr: Float32Array, x: number, z: number) {
-  const fx = Math.min(ARENA_GRID - 1.001, Math.max(0, (x - ARENA.center[0] + ARENA_HALF) / ARENA.cell));
-  const fz = Math.min(ARENA_GRID - 1.001, Math.max(0, (z - ARENA.center[1] + ARENA_HALF) / ARENA.cell));
+function sample(which: "h" | "d", x: number, z: number) {
+  const fx = Math.min(G - 1.001, Math.max(0, (x - ARENA.center[0] + ARENA_HALF) / ARENA.cell));
+  const fz = Math.min(G - 1.001, Math.max(0, (z - ARENA.center[1] + ARENA_HALF) / ARENA.cell));
   const c = Math.floor(fx);
   const r = Math.floor(fz);
+  ensureCells(c, c + 1, r, r + 1);
+  const arr = which === "h" ? grid! : roadDist!;
   const u = fx - c;
   const v = fz - r;
   // Mismos triángulos que el heightfield de Rapier no hacen falta: la rejilla es fina (2.5 m).
@@ -361,16 +394,45 @@ function sample(arr: Float32Array, x: number, z: number) {
 }
 
 export function arenaHeight(x: number, z: number) {
-  ensureArena();
-  return sample(grid!, x, z);
+  return sample("h", x, z);
 }
 export function arenaRoadDistance(x: number, z: number) {
-  ensureArena();
-  return sample(roadDist!, x, z);
+  return sample("d", x, z);
 }
-export function arenaGrid() {
+/** Altura y distancia al camino exactas en un punto del mundo, sin tocar la rejilla (para mallas lejanas y árboles). */
+export function arenaPoint(x: number, z: number) {
   ensureArena();
-  return grid!;
+  const p = evalPoint(x - ARENA.center[0], z - ARENA.center[1]);
+  return { h: p.h, d: p.d };
+}
+
+/** Rectángulo del mundo (x0..x1, z0..z1). */
+export interface ArenaRect {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+}
+
+/**
+ * Heightfield de Rapier para una zona (ajustada a la rejilla): solo la de la pista activa, así se
+ * calcula y se monta mucho menos. Devuelve también el rectángulo exacto que cubre y su centro.
+ */
+export function arenaHeightfield(r: ArenaRect) {
+  const cx = ARENA.center[0];
+  const cz = ARENA.center[1];
+  const c0 = Math.max(0, Math.floor((r.x0 - cx + ARENA_HALF) / ARENA.cell));
+  const c1 = Math.min(G - 1, Math.ceil((r.x1 - cx + ARENA_HALF) / ARENA.cell));
+  const r0 = Math.max(0, Math.floor((r.z0 - cz + ARENA_HALF) / ARENA.cell));
+  const r1 = Math.min(G - 1, Math.ceil((r.z1 - cz + ARENA_HALF) / ARENA.cell));
+  ensureCells(c0, c1, r0, r1);
+  const nCols = c1 - c0; // subdivisiones en X
+  const nRows = r1 - r0; // subdivisiones en Z
+  // Rapier: índice = fila + columna·(filas+1); filas → Z, columnas → X.
+  const heights = new Float32Array((nRows + 1) * (nCols + 1));
+  for (let col = 0; col <= nCols; col++) for (let row = 0; row <= nRows; row++) heights[row + col * (nRows + 1)] = grid![idx(c0 + col, r0 + row)]!;
+  const rect: ArenaRect = { x0: cx - ARENA_HALF + c0 * ARENA.cell, x1: cx - ARENA_HALF + c1 * ARENA.cell, z0: cz - ARENA_HALF + r0 * ARENA.cell, z1: cz - ARENA_HALF + r1 * ARENA.cell };
+  return { nRows, nCols, heights, rect };
 }
 
 export function arenaWater(x: number, z: number): number | null {

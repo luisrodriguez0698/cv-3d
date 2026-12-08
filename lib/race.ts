@@ -66,6 +66,8 @@ interface RaceState {
   solo: boolean;
   config: RaceConfig;
   ready: Record<string, boolean>;
+  /** Quién está en la sala de espera de la carrera (los que salieron o no entraron no frenan la salida). */
+  inLobby: Record<string, boolean>;
   /** Vehículo elegido por cada piloto (lobby y votación). */
   cars: Record<string, VehicleType>;
   /** Mi vehículo para la próxima carrera. */
@@ -106,6 +108,7 @@ export const useRace = create<RaceState>(() => ({
   solo: false,
   config: DEFAULT_CONFIG,
   ready: {},
+  inLobby: {},
   cars: {},
   myCar: "clasica",
   raceCar: null,
@@ -186,12 +189,12 @@ export function openLobby(solo = false) {
     return;
   }
   const myCar = st.raceCar ?? useMP.getState().car.type;
-  useRace.setState({ stage: "lobby", solo, ready: {}, myCar, cars: { [me()]: myCar } });
+  useRace.setState({ stage: "lobby", solo, ready: {}, inLobby: {}, myCar, cars: { [me()]: myCar } });
   if (solo) return;
   sendRace({ k: "lobby", config: st.config });
 }
 
-/** El anfitrión abrió carrera: entro al lobby y quedo apuntado (puedo salirme con «No voy a correr»). */
+/** El anfitrión abrió carrera: entro a la sala de espera (sin estar listo: primero elijo vehículo y color). */
 function joinHostLobby(config: RaceConfig, notice: boolean) {
   const st = useRace.getState();
   if (st.solo) {
@@ -204,9 +207,9 @@ function joinHostLobby(config: RaceConfig, notice: boolean) {
     resetLocal();
   }
   const myCar = useRace.getState().raceCar ?? useMP.getState().car.type;
-  useRace.setState({ stage: "lobby", solo: false, config, ready: {}, myCar, cars: { [me()]: myCar }, hostLobby: true });
-  sendRace({ k: "ready", v: true, car: myCar });
-  if (notice) useGame.getState().showNotice("🏁 El anfitrión abrió una carrera: ya estás dentro", 3000);
+  useRace.setState({ stage: "lobby", solo: false, config, ready: {}, inLobby: { [me()]: true }, myCar, cars: { [me()]: myCar }, hostLobby: true });
+  sendRace({ k: "ready", v: false, here: true, car: myCar });
+  if (notice) useGame.getState().showNotice("🏁 El anfitrión abrió una carrera: elige tu vehículo y dale «Listo»", 3500);
 }
 
 export function setConfig(patch: Partial<RaceConfig>) {
@@ -224,7 +227,17 @@ export function pickCar(type: VehicleType) {
 }
 
 export function setReady(v: boolean) {
-  send({ k: "ready", v, car: useRace.getState().myCar });
+  send({ k: "ready", v, here: true, car: useRace.getState().myCar });
+}
+
+/** Pilotos de la sala de espera que aún no dan «Listo» (el anfitrión no cuenta: él da la salida). */
+export function notReadyIds() {
+  const s = useRace.getState();
+  const host = useMP.getState().hostId;
+  return useMP
+    .getState()
+    .players.filter((p) => p.id !== host && s.inLobby[p.id] && !s.ready[p.id])
+    .map((p) => p.id);
 }
 
 /** Salida: el anfitrión fija la parrilla con quienes están listos. */
@@ -241,7 +254,7 @@ export function leaveRace() {
   if (!s.solo && s.stage !== "off") {
     if (isHost() && s.stage !== "lobby") sendRace({ k: "end" });
     else if (isHost()) sendRace({ k: "end" });
-    else if (s.stage === "lobby") sendRace({ k: "ready", v: false });
+    else if (s.stage === "lobby") sendRace({ k: "ready", v: false, here: false });
     else sendRace({ k: "quit" });
   }
   resetLocal();
@@ -305,7 +318,7 @@ function resetLocal() {
   setRaceCar(null);
   cameraControl.drone.active = false;
   cameraControl.drone.target = null;
-  useRace.setState({ stage: "off", solo: false, ready: {}, progress: {}, results: [], firstFinishAt: null, next: 0, lap: 1, votes: {}, grid: [], newBest: false });
+  useRace.setState({ stage: "off", solo: false, ready: {}, inLobby: {}, progress: {}, results: [], firstFinishAt: null, next: 0, lap: 1, votes: {}, grid: [], newBest: false });
   carState.frozen = false;
   carState.respawnPoint = null;
   carState.respawnDelay = null;
@@ -501,6 +514,7 @@ interface RaceMsg {
   env?: { tod?: number; rain?: boolean };
   config?: RaceConfig;
   v?: boolean | Vote;
+  here?: boolean;
   type?: VehicleType;
   car?: VehicleType;
   cars?: Record<string, VehicleType>;
@@ -551,7 +565,11 @@ function handle(e: MPEvent, local = false) {
       if (isHost() && s.stage === "lobby") sendRace({ k: "cfg", config: s.config });
       return;
     case "ready":
-      useRace.setState({ ready: { ...s.ready, [e.id]: !!d.v }, cars: validCar(d.car) ? { ...s.cars, [e.id]: d.car } : s.cars });
+      useRace.setState({
+        ready: { ...s.ready, [e.id]: !!d.v },
+        inLobby: typeof d.here === "boolean" ? { ...s.inLobby, [e.id]: d.here } : s.inLobby,
+        cars: validCar(d.car) ? { ...s.cars, [e.id]: d.car } : s.cars,
+      });
       return;
     case "car":
       if (validCar(d.type)) useRace.setState({ cars: { ...s.cars, [e.id]: d.type } });

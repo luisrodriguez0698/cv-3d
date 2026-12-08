@@ -20,12 +20,13 @@ import {
   PlaneGeometry,
   SRGBColorSpace,
 } from "three";
-import { ARENA, ARENA_GRID, ARENA_HALF, arenaGrid, arenaHash, arenaHeight, arenaStatus, arenaRoadDistance, arenaTracks, biomeWeights, ensureArena, type ArenaTrack, type ArenaTrackId, type Biome } from "@/lib/arena";
+import { ARENA, ARENA_HALF, arenaHash, arenaHeight, arenaHeightfield, arenaPoint, arenaStatus, arenaTracks, biomeWeights, type ArenaTrack, type ArenaTrackId, type Biome } from "@/lib/arena";
 import { FONT } from "../Props";
 
 /**
  * Mundo de carreras (ver lib/arena): terreno, caminos, vegetación, gradas, señales de curva y agua.
- * La física es un heightfield con la misma rejilla que heightAt, muros en el borde y troncos/rocas.
+ * La física es un heightfield con la misma rejilla que heightAt (solo la zona de la pista activa),
+ * muros en su borde y troncos/rocas.
  */
 
 const ROAD_COLOR: Record<Biome, string> = { bosque: "#8a6845", canon: "#c98a52", montana: "#3b3a44" };
@@ -40,31 +41,41 @@ interface Plant {
   kind: "pino" | "cactus" | "roca" | "nevada";
 }
 
-let plantCache: Plant[] | null = null;
-function plants(): Plant[] {
-  if (plantCache) return plantCache;
-  ensureArena();
+/** Árboles y rocas de una zona (rejilla fija de 13 m con desplazamiento pseudoaleatorio: mismas posiciones siempre). */
+const plantCache = new Map<string, Plant[]>();
+function plants(r: Region): Plant[] {
+  const key = `${r.x0}:${r.x1}:${r.z0}:${r.z1}`;
+  const hit = plantCache.get(key);
+  if (hit) return hit;
   const out: Plant[] = [];
   const step = 13;
-  for (let lz = -ARENA_HALF + 30; lz < ARENA_HALF - 30; lz += step)
+  const cx = ARENA.center[0];
+  const cz = ARENA.center[1];
+  for (let lz = -ARENA_HALF + 30; lz < ARENA_HALF - 30; lz += step) {
+    if (lz + step < r.z0 - cz || lz - step > r.z1 - cz) continue;
     for (let lx = -ARENA_HALF + 30; lx < ARENA_HALF - 30; lx += step) {
-      const r = arenaHash(lx * 0.37, lz * 0.73);
-      const x = lx + (arenaHash(lx, lz) - 0.5) * step * 0.9 + ARENA.center[0];
-      const z = lz + (arenaHash(lz, lx) - 0.5) * step * 0.9 + ARENA.center[1];
-      const d = arenaRoadDistance(x, z);
-      if (d < ARENA.road + 13) continue;
+      if (lx + step < r.x0 - cx || lx - step > r.x1 - cx) continue;
+      const x = lx + (arenaHash(lx, lz) - 0.5) * step * 0.9 + cx;
+      const z = lz + (arenaHash(lz, lx) - 0.5) * step * 0.9 + cz;
+      if (!inRegion(r, x, z)) continue;
+      const rnd = arenaHash(lx * 0.37, lz * 0.73);
       const w = biomeWeights(lx, lz);
-      const y = arenaHeight(x, z);
+      // Descarte barato antes de calcular la altura (la mayoría de los puntos no llevan nada).
+      if (!(w.bosque > 0.6 && rnd < 0.5) && !(w.canon > 0.6 && rnd < 0.13) && !(w.montana > 0.6 && rnd < 0.24)) continue;
+      const pt = arenaPoint(x, z);
+      if (pt.d < ARENA.road + 13) continue;
+      const y = pt.h;
       let kind: Plant["kind"] | null = null;
-      if (w.bosque > 0.6 && r < 0.5) kind = "pino";
-      else if (w.canon > 0.6 && r < 0.09) kind = "cactus";
-      else if (w.canon > 0.6 && r < 0.13) kind = "roca";
-      else if (w.montana > 0.6 && r < 0.14) kind = y > 26 ? "nevada" : "roca";
-      else if (w.montana > 0.6 && r < 0.24 && y < 24) kind = "pino";
+      if (w.bosque > 0.6 && rnd < 0.5) kind = "pino";
+      else if (w.canon > 0.6 && rnd < 0.09) kind = "cactus";
+      else if (w.canon > 0.6 && rnd < 0.13) kind = "roca";
+      else if (w.montana > 0.6 && rnd < 0.14) kind = y > 26 ? "nevada" : "roca";
+      else if (w.montana > 0.6 && rnd < 0.24 && y < 24) kind = "pino";
       if (!kind) continue;
       out.push({ x, z, y, s: 0.8 + arenaHash(x, z) * 0.7, kind });
     }
-  plantCache = out;
+  }
+  plantCache.set(key, out);
   return out;
 }
 
@@ -145,7 +156,6 @@ function Instances({ items, geo, mat, y = 0, scale = 1, cast = true }: { items: 
 // ── Terreno ──────────────────────────────────────────────────────
 
 function groundGeometry(region: Region, cells: number, hole?: Region) {
-  const grid = arenaGrid();
   const cx = ARENA.center[0];
   const cz = ARENA.center[1];
   const w = region.x1 - region.x0;
@@ -167,9 +177,9 @@ function groundGeometry(region: Region, cells: number, hole?: Region) {
   for (let i = 0; i < pos.count; i++) {
     const lx = pos.getX(i);
     const lz = pos.getZ(i);
-    const col = Math.min(ARENA_GRID - 1, Math.max(0, Math.round((lx + ARENA_HALF) / ARENA.cell)));
-    const row = Math.min(ARENA_GRID - 1, Math.max(0, Math.round((lz + ARENA_HALF) / ARENA.cell)));
-    const h = grid[row * ARENA_GRID + col]!;
+    // Punto exacto (sin rejilla): el terreno lejano no obliga a calcular la rejilla fina de todo el mapa.
+    const pt = arenaPoint(lx + cx, lz + cz);
+    const h = pt.h;
     pos.setY(i, h);
     const wgt = biomeWeights(lx, lz);
     const r = arenaHash(lx * 0.11, lz * 0.13);
@@ -179,7 +189,7 @@ function groundGeometry(region: Region, cells: number, hole?: Region) {
     const mont = rock.clone().lerp(snow, Math.min(1, Math.max(0, (h - 24) / 8)));
     c.add(mont.multiplyScalar(wgt.montana));
     // Arcén y bermas: tierra pisada junto al camino.
-    const dd = arenaRoadDistance(lx + cx, lz + cz);
+    const dd = pt.d;
     if (dd < ARENA.road + 9) c.lerp(dirt, 0.55 * (1 - Math.max(0, dd - ARENA.road) / 9));
     colors[i * 3] = c.r;
     colors[i * 3 + 1] = c.g;
@@ -493,7 +503,7 @@ const snowRockMat = new MeshStandardMaterial({ color: "#e9eef6", flatShading: tr
 export function ArenaVisuals({ trackId }: { trackId: ArenaTrackId }) {
   const t = arenaTracks()[trackId];
   const region = useMemo(() => regionOf(t, 330), [t]);
-  const veg = useMemo(() => plants().filter((p) => inRegion(region, p.x, p.z)), [region]);
+  const veg = useMemo(() => plants(region), [region]);
   const pines = useMemo(() => veg.filter((p) => p.kind === "pino"), [veg]);
   const cacti = useMemo(() => veg.filter((p) => p.kind === "cactus"), [veg]);
   const rocks = useMemo(() => veg.filter((p) => p.kind === "roca"), [veg]);
@@ -521,19 +531,16 @@ export function ArenaVisuals({ trackId }: { trackId: ArenaTrackId }) {
   );
 }
 
+/** Margen (m) alrededor de la pista con suelo físico; más allá solo se ve (nadie llega tan lejos). */
+const PHYS_MARGIN = 160;
+
 export function ArenaPhysics({ trackId }: { trackId: ArenaTrackId }) {
-  const hf = useMemo(() => {
-    const g = arenaGrid();
-    const G = ARENA_GRID;
-    // Rapier: índice = fila + columna·(N+1); filas → Z, columnas → X.
-    const heights = new Float32Array(G * G);
-    for (let col = 0; col < G; col++) for (let row = 0; row < G; row++) heights[row + col * G] = g[row * G + col]!;
-    return { n: G - 1, heights };
-  }, []);
+  // Suelo con física solo en la zona de la pista activa (con margen): se calcula y se monta mucho menos.
+  const hf = useMemo(() => arenaHeightfield(regionOf(arenaTracks()[trackId], PHYS_MARGIN)), [trackId]);
   // Solo los troncos y rocas junto a la pista activa (los lejanos nunca se tocan).
   const obstacles = useMemo(() => {
     const r = regionOf(arenaTracks()[trackId], 120);
-    return plants().filter((p) => (p.kind !== "cactus" || p.s > 0.9) && inRegion(r, p.x, p.z));
+    return plants(regionOf(arenaTracks()[trackId], 330)).filter((p) => (p.kind !== "cactus" || p.s > 0.9) && inRegion(r, p.x, p.z));
   }, [trackId]);
   // Avisar cuando el suelo ya tiene física (tras montarse los colliders).
   useEffect(() => {
@@ -549,18 +556,21 @@ export function ArenaPhysics({ trackId }: { trackId: ArenaTrackId }) {
       arenaStatus.physicsFor = null;
     };
   }, [trackId]);
-  const W = ARENA_HALF;
+  const { rect } = hf;
+  const W = (rect.x1 - rect.x0) / 2;
+  const D = (rect.z1 - rect.z0) / 2;
   return (
     <>
-      <RigidBody type="fixed" colliders={false} name="ground" position={[ARENA.center[0], 0, ARENA.center[1]]}>
-        <HeightfieldCollider args={[hf.n, hf.n, hf.heights as unknown as number[], { x: ARENA.size, y: 1, z: ARENA.size }]} friction={1} />
+      <RigidBody type="fixed" colliders={false} name="ground" position={[(rect.x0 + rect.x1) / 2, 0, (rect.z0 + rect.z1) / 2]}>
+        <HeightfieldCollider args={[hf.nRows, hf.nCols, hf.heights as unknown as number[], { x: W * 2, y: 1, z: D * 2 }]} friction={1} />
+        {/* Muros invisibles en el borde de la zona con física (muy lejos del camino). */}
         {[
-          [0, -W],
-          [0, W],
-          [-W, 0],
-          [W, 0],
-        ].map(([x, z], i) => (
-          <CuboidCollider key={i} args={i < 2 ? [W, 60, 2] : [2, 60, W]} position={[x!, 60, z!]} />
+          [0, -D, W, 2],
+          [0, D, W, 2],
+          [-W, 0, 2, D],
+          [W, 0, 2, D],
+        ].map(([x, z, hx, hz], i) => (
+          <CuboidCollider key={i} args={[hx!, 150, hz!]} position={[x!, 50, z!]} />
         ))}
       </RigidBody>
       <RigidBody type="fixed" colliders={false} name="trees">

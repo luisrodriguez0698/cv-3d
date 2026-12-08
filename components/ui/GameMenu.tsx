@@ -4,33 +4,33 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { cameraControl } from "@/lib/cameraControl";
 import { ACCENTS, RIMS, RIM_COLORS, STICKERS, VEHICLES, type CarConfig, type RimStyle, type Sticker, type VehicleType } from "@/lib/garage";
-import { MAX_NAME, PAINTS, createRoom, onMPEvent, useMP } from "@/lib/multiplayer";
+import { MAX_NAME, PAINTS, useMP } from "@/lib/multiplayer";
 import { leaveRace, openLobby, useRace } from "@/lib/race";
 import { useRally } from "@/store/useRally";
 import { useTour } from "@/store/useTour";
+import OnlineTab from "./OnlineTab";
 import SettingsPanel from "./Settings";
 
 /**
- * Menú "Jugar": elegir modo (mundo abierto, carrera en línea, contrarreloj, recorrido guiado)
+ * Menú "Jugar": Un jugador (mundo abierto, contrarreloj, recorrido guiado), Multijugador (sala de
+ * espera, invitar amigos, carreras en línea), garaje y ajustes.
  * y el garaje (vehículo, colores, rines, stickers y accesorios) con la camioneta a la vista.
  */
 
-type Tab = "modos" | "garaje" | "ajustes";
+export type Tab = "solo" | "online" | "garaje" | "ajustes";
+/** Pestaña por defecto: Multijugador si ya estás en una sala, si no Un jugador. */
+const defaultTab = (): Tab => (useMP.getState().code ? "online" : "solo");
 export const useMenu = create<{ open: boolean; tab: Tab; show: (tab?: Tab) => void; hide: () => void }>((set) => ({
   open: false,
-  tab: "modos",
-  show: (tab = "modos") => set({ open: true, tab }),
+  tab: "solo",
+  show: (tab) => set({ open: true, tab: tab ?? defaultTab() }),
   hide: () => set({ open: false }),
 }));
 
-/** Al crear sala desde "Carrera", abrir el lobby en cuanto conecte. */
-let lobbyAfterConnect = false;
+/** Si el anfitrión te jala a una carrera con el menú abierto, el menú se cierra para ver la sala. */
 if (typeof window !== "undefined") {
-  onMPEvent((e) => {
-    if (e.t === "welcome" && lobbyAfterConnect) {
-      lobbyAfterConnect = false;
-      openLobby();
-    }
+  useRace.subscribe((st, prev) => {
+    if (prev.stage === "off" && st.stage !== "off" && useMenu.getState().open) useMenu.getState().hide();
   });
 }
 
@@ -80,47 +80,35 @@ function ModeCard({ emoji, title, desc, tag, onClick, accent }: { emoji: string;
   );
 }
 
-function Modes() {
+function SoloModes() {
   const hide = useMenu((s) => s.hide);
-  const status = useMP((s) => s.status);
   const code = useMP((s) => s.code);
-  const count = useMP((s) => s.players.length + 1);
-  const online = status === "online";
-  const amHost = useMP((s) => !!s.selfId && s.hostId === s.selfId);
-  const hostLobby = useRace((s) => s.hostLobby);
-
-  const openWorld = () => {
+  const stopRaces = () => {
     if (useRace.getState().stage !== "off") leaveRace();
     if (useRally.getState().stage !== "idle") useRally.getState().cancel();
-    hide();
-  };
-  const race = () => {
-    hide();
-    if (useRally.getState().stage !== "idle") useRally.getState().cancel();
-    const st = useRace.getState();
-    if (st.stage !== "off" && !st.solo) return; // ya hay una sesión de carreras de la sala
-    if (st.solo) leaveRace();
-    if (online) openLobby();
-    else {
-      lobbyAfterConnect = true;
-      createRoom();
-      useMP.getState().setPanelOpen(false);
-    }
   };
   return (
     <>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <ModeCard emoji="🗺️" title="Mundo abierto" desc="Explora la isla, la sierra y el desierto a tu ritmo (y personaliza tu vehículo)" tag={online ? `👥 Sala ${code}` : "👤 Libre"} accent="#22c38e" onClick={openWorld} />
-        <ModeCard emoji="🏁" title="Carrera en línea" desc="En el mundo de carreras: 3 circuitos, vehículos equilibrados, podio y votación" tag={!online ? "👥 2–8 jugadores · creas la sala" : amHost ? `👑 Tú la creas · ${count} en la sala` : hostLobby ? "🟢 ¡Carrera abierta! Únete" : "👑 La crea el anfitrión"} accent="#ff6b5b" onClick={race} />
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <ModeCard
+          emoji="🗺️"
+          title="Mundo abierto"
+          desc="Explora la isla, la sierra y el desierto a tu ritmo (y personaliza tu vehículo)"
+          tag={code ? `👥 Con tu sala ${code}` : "👤 Libre"}
+          accent="#22c38e"
+          onClick={() => {
+            stopRaces();
+            hide();
+          }}
+        />
         <ModeCard
           emoji="⏱️"
           title="Contrarreloj"
-          desc="Solo contra el reloj en los circuitos del mundo de carreras"
-          tag="👤 1 jugador"
+          desc="Solo contra el reloj en los 3 circuitos del mundo de carreras"
+          tag="👤 Mejores tiempos"
           accent="#ffb020"
           onClick={() => {
-            if (useRace.getState().stage !== "off") leaveRace();
-            if (useRally.getState().stage !== "idle") useRally.getState().cancel();
+            stopRaces();
             hide();
             openLobby(true);
           }}
@@ -132,33 +120,20 @@ function Modes() {
           tag="👤 2 min"
           accent="#4f8cff"
           onClick={() => {
-            if (useRace.getState().stage !== "off") leaveRace();
+            stopRaces();
             hide();
             useTour.getState().start();
           }}
         />
       </div>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/70 px-4 py-3 ring-1 ring-ink/10">
-        <div className="text-sm">
-          {online ? (
-            <>
-              👥 Estás en la sala <b>{code}</b> con {count - 1 === 0 ? "nadie más todavía" : `${count - 1} jugador${count > 2 ? "es" : ""}`}.
-            </>
-          ) : (
-            <>👤 Juegas sin conexión. Crea una sala para jugar con amigos.</>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            hide();
-            useMP.getState().setPanelOpen(true);
-          }}
-          className="rounded-full bg-ink px-4 py-1.5 text-sm font-bold text-cream"
-        >
-          {online ? "Ver sala" : "👥 Jugar en línea"}
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={() => useMenu.setState({ tab: "online" })}
+        className="mt-4 flex w-full items-center justify-between gap-2 rounded-2xl bg-white/70 px-4 py-3 text-left text-sm ring-1 ring-ink/10 transition hover:bg-white"
+      >
+        <span>👥 ¿Con amigos? Crea una sala, invítalos y compitan en carreras en línea.</span>
+        <span className="shrink-0 rounded-full bg-ink px-3 py-1 font-bold text-cream">Multijugador →</span>
+      </button>
     </>
   );
 }
@@ -336,16 +311,23 @@ export default function GameMenu() {
 
   if (!open) return null;
   const tabs = (
-    <div className="flex gap-1 rounded-full bg-ink/5 p-1">
+    <div className="flex min-w-0 gap-1 overflow-x-auto rounded-full bg-ink/5 p-1 [scrollbar-width:none]">
       {(
         [
-          ["modos", "🎮 Modos"],
-          ["garaje", "🛠️ Garaje"],
-          ["ajustes", "⚙️ Ajustes"],
+          ["solo", "👤", "Un jugador", true],
+          ["online", "👥", "Multijugador", true],
+          ["garaje", "🛠️", "Garaje", false],
+          ["ajustes", "⚙️", "Ajustes", false],
         ] as const
-      ).map(([t, label]) => (
-        <button key={t} type="button" onClick={() => useMenu.setState({ tab: t })} className={`rounded-full px-3 py-1.5 text-sm font-bold transition sm:px-4 ${tab === t ? "bg-white text-ink shadow" : "text-ink/60"}`}>
-          {label}
+      ).map(([t, icon, label, always]) => (
+        <button
+          key={t}
+          type="button"
+          aria-label={label}
+          onClick={() => useMenu.setState({ tab: t })}
+          className={`shrink-0 rounded-full px-3 py-1.5 text-sm font-bold whitespace-nowrap transition sm:px-4 ${tab === t ? "bg-white text-ink shadow" : "text-ink/60"}`}
+        >
+          {icon} <span className={always ? "" : "hidden sm:inline"}>{label}</span>
         </button>
       ))}
     </div>
@@ -376,10 +358,12 @@ export default function GameMenu() {
         {header}
         {tab === "ajustes" ? (
           <SettingsPanel />
+        ) : tab === "online" ? (
+          <OnlineTab onClose={hide} />
         ) : (
           <>
             <h2 className="mb-3 font-display text-2xl font-bold">¿Qué quieres hacer?</h2>
-            <Modes />
+            <SoloModes />
           </>
         )}
       </div>

@@ -38,8 +38,10 @@ export const carState = {
   softHitUntil: 0,
   /** Choque con otro jugador: el daño lo calcula lib/carHits (no la detección general). */
   mpHitUntil: 0,
-  /** Empujón pendiente que mandó otro jugador al chocarnos (m/s a sumar a la velocidad). */
-  hitPush: { dvx: 0, dvz: 0 },
+  /** Empujón pendiente que mandó otro jugador al chocarnos (m/s a sumar a la velocidad y rad/s de giro). */
+  hitPush: { dvx: 0, dvz: 0, dw: 0 },
+  /** Velocidad de giro (rad/s, eje vertical): se manda a los demás para predecir el coche. */
+  yawRate: 0,
   /** Intensidad del temblor de cámara (decae sola). */
   shake: 0,
   /** Colocación directa (pruebas con ?debug). */

@@ -28,6 +28,7 @@ import {
 import { envLabel } from "@/lib/envSync";
 import { RACE_STATS, VEHICLES, VEHICLE_TYPES } from "@/lib/garage";
 import { cameraControl } from "@/lib/cameraControl";
+import { Swatches } from "./Multiplayer";
 
 /**
  * Interfaz de las carreras (mundo de carreras): lobby (pista, vueltas, daños, vehículo, listo),
@@ -178,8 +179,12 @@ function Lobby() {
   const host = isHost();
   const info = usePlayerInfo();
   const ids = solo ? [] : [selfId ?? "", ...players.map((p) => p.id)];
+  const inLobby = useRace((s) => s.inLobby);
   const meReady = !!(selfId && ready[selfId]);
   const readyCount = players.filter((p) => ready[p.id]).length + 1;
+  // Los que están en la sala de espera y aún no dan «Listo»: la salida espera por ellos.
+  const waiting = players.filter((p) => p.id !== hostId && inLobby[p.id] && !ready[p.id]);
+  const allReady = waiting.length === 0;
 
   return (
     <Panel wide>
@@ -188,7 +193,7 @@ function Lobby() {
         {!solo && <span className="rounded-full bg-white px-3 py-1 text-xs font-bold ring-1 ring-ink/10">Sala {useMP.getState().code}</span>}
       </div>
       <p className="mb-1 rounded-xl bg-white px-3 py-2 text-xs text-ink/70">
-        {solo ? "Corres solo contra el reloj en el mundo de carreras. Tu mejor tiempo se guarda en este dispositivo." : host ? "Elige la pista y da la salida cuando estén listos. Se corre en el mundo de carreras; al terminar se vota la siguiente." : "Te uniste automáticamente a la carrera del anfitrión: él elige la pista y da la salida. Tú solo elige tu vehículo."}
+        {solo ? "Corres solo contra el reloj en el mundo de carreras. Tu mejor tiempo se guarda en este dispositivo." : host ? "Elige la pista; la salida se activa cuando todos den «Listo». Se corre en el mundo de carreras; al terminar se vota la siguiente." : meReady ? "¡Listo! Espera a que el anfitrión dé la salida." : "Sala de espera: elige tu vehículo y tu color, y dale «✅ ¡Listo!». El anfitrión arranca cuando todos estén listos."}
       </p>
 
       <Label>Pista</Label>
@@ -227,15 +232,24 @@ function Lobby() {
       <p className="mt-2 rounded-xl bg-white px-3 py-2 text-xs text-ink/70 ring-1 ring-ink/10">🎲 Clima aleatorio: se sortea al dar la salida. Al volver al mundo abierto regresa el clima de antes.</p>
 
       <CarPicker />
+      {!solo && (
+        <>
+          <Label>Tu color</Label>
+          <Swatches />
+        </>
+      )}
 
       {!solo && (
         <>
-          <Label>Pilotos</Label>
+          <Label>
+            Pilotos · {readyCount} listo{readyCount === 1 ? "" : "s"}
+          </Label>
           <ul className="space-y-1">
             {ids.map((id) => {
               const p = info(id);
               const isH = id === hostId;
               const ok = isH || ready[id];
+              const here = isH || p.me || inLobby[id];
               const car = cars[id];
               return (
                 <li key={id} className="flex items-center gap-2 rounded-xl bg-white px-3 py-1.5 text-sm font-bold ring-1 ring-ink/10">
@@ -244,7 +258,9 @@ function Lobby() {
                     {p.name} {p.me && <span className="text-ink/40">(tú)</span>} {isH && <span className="text-ink/40">· anfitrión</span>}
                   </span>
                   {car && <span title={VEHICLES[car].name}>{VEHICLES[car].emoji}</span>}
-                  <span className={ok ? "text-[#1a9e72]" : "text-ink/40"}>{ok ? "✓ corre" : "no corre"}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-xs ${ok ? "bg-[#22c38e]/15 text-[#1a9e72]" : here ? "bg-[#ffb020]/20 text-[#a86a00]" : "bg-ink/5 text-ink/40"}`}>
+                    {isH ? "👑 da la salida" : ok ? "✅ Listo" : here ? "⏳ Eligiendo…" : "No está en la carrera"}
+                  </span>
                 </li>
               );
             })}
@@ -258,15 +274,25 @@ function Lobby() {
           {host ? "Cancelar" : "Salir"}
         </button>
         {host ? (
-          <button type="button" onClick={startRace} className="flex-1 rounded-xl bg-coral px-3 py-2.5 font-bold text-white shadow">
-            🚦 ¡Empezar!{solo ? "" : ` (${readyCount} piloto${readyCount > 1 ? "s" : ""})`}
+          <button
+            type="button"
+            onClick={startRace}
+            disabled={!solo && !allReady}
+            className="flex-1 rounded-xl bg-coral px-3 py-2.5 font-bold text-white shadow disabled:bg-ink/30 disabled:shadow-none"
+          >
+            {solo || allReady ? `🚦 ¡Empezar!${solo ? "" : ` (${readyCount} piloto${readyCount > 1 ? "s" : ""})`}` : `⏳ Esperando a ${waiting.length} piloto${waiting.length > 1 ? "s" : ""}…`}
           </button>
         ) : (
           <button type="button" onClick={() => setReady(!meReady)} className={`flex-1 rounded-xl px-3 py-2.5 font-bold shadow ${meReady ? "bg-[#22c38e] text-white" : "bg-coral text-white"}`}>
-            {meReady ? "✓ Corro (esperando la salida) · toca para no correr" : "🙋 Sí quiero correr"}
+            {meReady ? "✅ ¡Listo! · toca para cambiar algo" : "✅ ¡Listo!"}
           </button>
         )}
       </div>
+      {host && !solo && !allReady && (
+        <button type="button" onClick={startRace} className="mt-2 w-full text-center text-xs font-bold text-ink/50 underline hover:text-ink">
+          ¿Alguien no responde? Empezar solo con los listos ({readyCount})
+        </button>
+      )}
     </Panel>
   );
 }

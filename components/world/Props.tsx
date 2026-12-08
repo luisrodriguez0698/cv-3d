@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useMemo, useRef } from "react";
+import { Suspense, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Float, Text } from "@react-three/drei";
 import { ConvexHullCollider, CuboidCollider, CylinderCollider, RigidBody } from "@react-three/rapier";
@@ -8,6 +8,7 @@ import { AdditiveBlending, Group, Vector3 } from "three";
 import { ConvexGeometry } from "three/examples/jsm/geometries/ConvexGeometry.js";
 import { RAMPS, RING_RADIUS, ROAD_WIDTH, ZONES, ZONE_PAD_RADIUS, type Zone } from "@/lib/world";
 import { cv } from "@/data/cv";
+import Portrait from "./Portrait";
 
 export const FONT = "/fonts/fredoka-latin-700-normal.woff";
 const FONT_SEMI = "/fonts/fredoka-latin-600-normal.woff";
@@ -193,13 +194,29 @@ function Signpost() {
   );
 }
 
-/** Título flotante sobre la plaza. */
+/** Título flotante sobre la plaza, con mi foto a la izquierda del nombre. */
 function Welcome() {
   const { profile } = cv;
+  // Medio ancho real del nombre (lo da el texto al maquetarse) para pegar la foto a su izquierda.
+  const [half, setHalf] = useState(11);
+  const R = 1.75;
   return (
     <Float speed={1.4} floatIntensity={0.6} rotationIntensity={0}>
       <group position={[0, 7.5, -15]}>
-        <Text font={FONT} fontSize={2.6} color="#ffffff" anchorX="center" anchorY="bottom" outlineWidth={0.08} outlineColor="#ff6b5b">
+        <Portrait radius={R} position={[-half - R - 0.8, 0.6, 0]} />
+        <Text
+          font={FONT}
+          fontSize={2.6}
+          color="#ffffff"
+          anchorX="center"
+          anchorY="bottom"
+          outlineWidth={0.08}
+          outlineColor="#ff6b5b"
+          onSync={(t: { textRenderInfo?: { blockBounds: number[] } }) => {
+            const bb = t.textRenderInfo?.blockBounds;
+            if (bb) setHalf((bb[2]! - bb[0]!) / 2);
+          }}
+        >
           {profile.shortName.toUpperCase()}
         </Text>
         <Text font={FONT_SEMI} fontSize={0.9} position={[0, -0.6, 0]} color="#2a2638" anchorX="center" anchorY="top">

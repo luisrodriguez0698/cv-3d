@@ -10,6 +10,7 @@ import HUD from "@/components/ui/HUD";
 import LoadingScreen from "@/components/ui/LoadingScreen";
 import Panel, { stepPanel } from "@/components/ui/Panel";
 import TouchControls from "@/components/ui/TouchControls";
+import { useMenu } from "@/components/ui/GameMenu";
 import DemoViewer from "@/components/ui/DemoViewer";
 import MobileGate from "@/components/ui/MobileGate";
 import Tutorial, { TUTORIAL_ID, closeTutorial, useFirstTimeTutorial } from "@/components/ui/Tutorial";
@@ -18,6 +19,7 @@ import { useKeyboard } from "@/hooks/useKeyboard";
 import { useGame, type Quality } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
 import { carState } from "@/lib/carState";
+import { remoteMotion } from "@/lib/carHits";
 import * as worldLayout from "@/lib/world";
 import * as zonesLayout from "@/lib/zones";
 import * as terrain from "@/lib/terrain";
@@ -78,11 +80,11 @@ export default function DriveClient() {
     const sala = normalizeCode(params.get("sala") ?? "");
     if (sala.length >= 4) {
       joinRoom(sala);
-      useMP.getState().setPanelOpen(true);
+      useMenu.getState().show("online");
     }
     // Herramientas de prueba: /drive?debug expone el estado en window.__cv.
     if (new URLSearchParams(window.location.search).has("debug")) {
-      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug, mp: useMP, remote, race: useRace, leaveRace, raceClock, tracks: TRACKS, voice: useVoice, voicePeers };
+      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug, mp: useMP, remote, remoteMotion, race: useRace, leaveRace, raceClock, tracks: TRACKS, voice: useVoice, voicePeers };
     }
   }, []);
 
@@ -91,7 +93,7 @@ export default function DriveClient() {
     if (game.demo) return; // con una demo abierta, el teclado es de la demo
     // Enter abre el chat de la sala.
     const mp = useMP.getState();
-    if (code === "Enter" && mp.status === "online" && !game.openPanel && !mp.panelOpen) {
+    if (code === "Enter" && mp.status === "online" && !game.openPanel && !mp.panelOpen && !useMenu.getState().open) {
       mp.setChatOpen(true);
       return;
     }

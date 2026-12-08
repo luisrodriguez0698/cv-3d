@@ -6,6 +6,7 @@ import { VEHICLES, decodeCar } from "@/lib/garage";
 import { carState } from "@/lib/carState";
 import { remoteMotion } from "@/lib/carHits";
 import { disableVoice, enableVoice, toggleMute, useVoice } from "@/lib/voice";
+import { useMenu } from "./GameMenu";
 
 /**
  * Interfaz del multijugador: botón de la barra, panel de sala (nombre, color, crear / unirse,
@@ -17,7 +18,8 @@ export function MultiplayerButton({ className = "" }: { className?: string }) {
   const status = useMP((s) => s.status);
   const code = useMP((s) => s.code);
   const count = useMP((s) => s.players.length + 1);
-  const open = () => useMP.getState().setPanelOpen(true);
+  // Abre el menú Jugar en la pestaña Multijugador (sala de espera, invitar, jugadores).
+  const open = () => useMenu.getState().show("online");
   const online = status === "online";
   return (
     <button
@@ -43,7 +45,7 @@ export function MultiplayerButton({ className = "" }: { className?: string }) {
   );
 }
 
-function Swatches() {
+export function Swatches() {
   const color = useMP((s) => s.color);
   const setColor = useMP((s) => s.setColor);
   return (
@@ -337,7 +339,7 @@ export function ChatOverlay({ touch = false }: { touch?: boolean }) {
 }
 
 /** Calidad de la conexión según la latencia (ms). */
-function quality(ping: number | null, lost: boolean) {
+export function quality(ping: number | null, lost: boolean) {
   if (lost) return { bars: 0, color: "#ff5d5d", label: "sin señal" };
   if (ping === null || ping <= 0) return { bars: 2, color: "#9a95a8", label: "midiendo…" };
   if (ping < 80) return { bars: 4, color: "#22c38e", label: "excelente" };
@@ -346,7 +348,7 @@ function quality(ping: number | null, lost: boolean) {
   return { bars: 1, color: "#ff5d5d", label: "mala" };
 }
 
-function Bars({ n, color }: { n: number; color: string }) {
+export function Bars({ n, color }: { n: number; color: string }) {
   return (
     <span className="inline-flex items-end gap-[2px]" aria-hidden>
       {[1, 2, 3, 4].map((i) => (

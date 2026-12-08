@@ -758,10 +758,12 @@ export default function Car() {
     }
 
     // Empujón de otro jugador que nos chocó (en su pantalla).
-    if (carState.hitPush.dvx !== 0 || carState.hitPush.dvz !== 0) {
+    if (carState.hitPush.dvx !== 0 || carState.hitPush.dvz !== 0 || carState.hitPush.dw !== 0) {
       const lv = b.linvel();
       b.setLinvel({ x: lv.x + carState.hitPush.dvx, y: lv.y, z: lv.z + carState.hitPush.dvz }, true);
-      carState.hitPush = { dvx: 0, dvz: 0 };
+      const av = b.angvel();
+      b.setAngvel({ x: av.x, y: av.y + carState.hitPush.dw, z: av.z }, true);
+      carState.hitPush = { dvx: 0, dvz: 0, dw: 0 };
       d.skip = 2;
     }
 
@@ -918,6 +920,7 @@ export default function Car() {
     }
     const lv = b.linvel();
     carState.velocity.set(lv.x, lv.y, lv.z);
+    carState.yawRate = b.angvel().y;
     // Deslizamiento lateral = velocidad proyectada sobre el eje derecho del coche.
     _up.set(1, 0, 0).applyQuaternion(carState.quaternion);
     carState.slip = Math.abs(lv.x * _up.x + lv.z * _up.z);
@@ -1096,6 +1099,11 @@ export default function Car() {
             if (r && b) {
               const v = carState.velocity;
               b.setLinvel({ x: v.x + r.dvx, y: b.linvel().y, z: v.z + r.dvz }, true);
+              const av = b.angvel();
+              b.setAngvel({ x: av.x, y: carState.yawRate + r.dw, z: av.z }, true);
+              // El cambio de velocidad ya es el del choque calculado: que no cuente otra vez como golpe genérico.
+              damage.current.skip = 2;
+              damage.current.prevVel.set(v.x + r.dvx, b.linvel().y, v.z + r.dvz);
             }
           }
         }}

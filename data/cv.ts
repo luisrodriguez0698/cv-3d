@@ -78,7 +78,7 @@ export const cv: CV = {
     name: "Luis Eduardo Rodríguez Ramírez",
     shortName: "Luis Rodríguez",
     headline: "Desarrollador Full Stack · .NET · Angular · Next.js",
-    photo: null, // TODO: copia tu foto a /public/foto.jpg y pon "/foto.jpg"
+    photo: "/img/perfil.webp",
     summary:
       "Desarrollador Full Stack con más de 5 años creando aplicaciones web y móviles de alto rendimiento. " +
       "Lidero el frontend con Next.js, React y Angular, y construyo APIs REST con .NET (C#) y NestJS sobre SQL Server, " +

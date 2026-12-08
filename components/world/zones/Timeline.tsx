@@ -5,6 +5,7 @@ import { CuboidCollider, RigidBody } from "@react-three/rapier";
 import { MILESTONES, TIMELINE_PODIUM } from "@/lib/zones";
 import { cv, type Milestone } from "@/data/cv";
 import { FONT } from "../Props";
+import Portrait from "../Portrait";
 
 export const KIND_COLOR: Record<Milestone["kind"], string> = {
   estudios: "#c86bff",
@@ -103,6 +104,10 @@ function Podium() {
       <Text font={FONT} fontSize={0.5} position={[0, 1.2, 1.82]} color="#ffffff" anchorX="center" anchorY="middle">
         FORMACIÓN
       </Text>
+      {/* Mi foto flotando a un lado del podio (encima queda el rombo de la zona). Alta: el coche pasa por debajo. */}
+      <Float speed={1.2} floatIntensity={0.4} rotationIntensity={0}>
+        <Portrait radius={1.4} color="#c86bff" position={[5.2, 4.4, 0]} />
+      </Float>
       <Text font={FONT} fontSize={0.34} maxWidth={6} textAlign="center" position={[0, 6, 0]} color="#2a2638" anchorX="center" anchorY="middle">
         {`${education.degree}\n${education.school}`}
       </Text>

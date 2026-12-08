@@ -132,14 +132,30 @@ function MilestoneBody({ index }: { index: number }) {
   );
 }
 
+/** Foto de perfil redonda (si hay). */
+function Avatar({ className = "size-16" }: { className?: string }) {
+  const { profile } = cv;
+  if (!profile.photo) return null;
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={profile.photo} alt={`Foto de ${profile.name}`} width={128} height={128} className={`shrink-0 rounded-full object-cover ring-4 ring-coral/30 ${className}`} />;
+}
+
 function TimelineBody() {
   const { education } = cv.profile;
   const items = [...cv.timeline].sort((a, b) => a.year - b.year);
   return (
     <>
-      <h2 id="panel-title" className="font-display text-3xl font-bold">
-        Formación y trayectoria
-      </h2>
+      <div className="flex items-center gap-4">
+        <Avatar />
+        <div>
+          <h2 id="panel-title" className="font-display text-3xl font-bold">
+            Formación y trayectoria
+          </h2>
+          <p className="text-sm text-ink/60">
+            {cv.profile.name} · {cv.profile.headline}
+          </p>
+        </div>
+      </div>
       <div className="mt-4 rounded-2xl bg-[#a24fe0]/10 p-4">
         <p className="font-bold">🎓 {education.degree}</p>
         <p className="text-sm text-ink/70">
@@ -210,12 +226,17 @@ function ContactBody() {
   };
   return (
     <>
-      <p className="text-4xl" aria-hidden>
-        📬🏁
-      </p>
-      <h2 id="panel-title" className="mt-2 font-display text-3xl font-bold">
-        ¡Llegaste a la meta!
-      </h2>
+      <div className="flex items-center gap-4">
+        <Avatar className="size-20" />
+        <div>
+          <p className="text-3xl" aria-hidden>
+            📬🏁
+          </p>
+          <h2 id="panel-title" className="font-display text-3xl font-bold">
+            ¡Llegaste a la meta!
+          </h2>
+        </div>
+      </div>
       <p className="mt-2 text-ink/70">
         ¿Hablamos? Estoy en {profile.location} y abierto a nuevos proyectos y oportunidades.
       </p>

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect } from "react";
 import { Canvas, useThree } from "@react-three/fiber";
 import { PerformanceMonitor } from "@react-three/drei";
 import { Physics } from "@react-three/rapier";
@@ -37,13 +37,20 @@ import { LookoutPhysics, LookoutSigns } from "./Lookout";
 import { useGame, type Quality } from "@/store/useGame";
 import { useSettings } from "@/lib/settings";
 
-/** Resolución mínima y máxima (multiplicador de píxeles) por calidad. */
+/** Resolución (multiplicador de píxeles) por calidad: fija. R3F usa el de la pantalla dentro del rango. */
 const DPR: Record<Quality, [number, number]> = {
-  high: [0.8, 1.5],
-  medium: [0.75, 1.25],
-  low: [0.65, 1],
+  high: [1, 1.5],
+  medium: [1, 1.25],
+  low: [0.75, 1],
 };
-const maxDpr = (q: Quality) => Math.min(typeof window === "undefined" ? 1 : window.devicePixelRatio || 1, DPR[q][1]);
+
+/** Al volver de otra pestaña el primer cuadro "dura" lo que estuvo oculta: no es lentitud real. */
+let visibleSince = 0;
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") visibleSince = performance.now();
+  });
+}
 
 /** Se monta cuando Rapier (WASM) y el mundo físico están listos. */
 function ReadySignal() {
@@ -142,34 +149,27 @@ export default function Experience() {
   const setQuality = useGame((s) => s.setQuality);
   const demoOpen = useGame((s) => s.demo !== null);
   const photoMode = useGame((s) => s.photoMode);
-  // Resolución dinámica: si no llega a los fps baja los píxeles (sin quitar efectos); si sobra, los sube.
-  const [dpr, setDpr] = useState(() => maxDpr(quality));
-  useEffect(() => setDpr(maxDpr(quality)), [quality]);
 
   return (
     <Canvas
       frameloop={demoOpen ? "never" : "always"}
       shadows={quality !== "low" ? "percentage" : false}
-      dpr={dpr}
+      dpr={DPR[quality]}
       camera={{ fov: 55, near: 0.3, far: 900, position: [0, 6, 20] }}
       gl={{ antialias: quality === "low", powerPreference: "high-performance", toneMapping: NeutralToneMapping }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {/* Si el equipo no llega a los fps: primero baja un poco la resolución y, en automático, la
-          calidad. Solo baja (nunca sube sola) y espera a que la caída sea sostenida: cada cambio de
-          resolución redimensiona el lienzo y provoca un tirón, así que se hace pocas veces. */}
+      {/* Calidad automática: si el equipo no llega a los fps de forma sostenida, baja la calidad.
+          No toca la resolución (redimensionar el lienzo provoca tirones) y no cuenta los segundos
+          después de volver de otra pestaña. */}
       <PerformanceMonitor
         ms={500}
         iterations={10}
         flipflops={3}
         onDecline={() => {
-          const q = useGame.getState().quality;
-          const min = DPR[q][0];
-          if (dpr > min + 0.01) {
-            setDpr((d) => Math.max(min, +(d - 0.2).toFixed(2)));
-            return;
-          }
           if (useSettings.getState().graphics !== "auto") return;
+          if (performance.now() - visibleSince < 5000) return;
+          const q = useGame.getState().quality;
           if (q === "high") setQuality("medium");
           else if (q === "medium") setQuality("low");
         }}

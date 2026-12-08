@@ -36,6 +36,7 @@ export default function ClassicCV() {
     address: { "@type": "PostalAddress", addressLocality: profile.location },
     alumniOf: profile.education.school,
     sameAs: [profile.linkedin, profile.github].filter(Boolean),
+    ...(profile.photo ? { image: profile.photo } : {}),
   };
 
   return (
@@ -68,7 +69,7 @@ export default function ClassicCV() {
         <header className="flex flex-col gap-6 sm:flex-row sm:items-center">
           {profile.photo ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={profile.photo} alt={`Foto de ${profile.name}`} className="size-28 rounded-full object-cover ring-4 ring-coral/30" />
+            <img src={profile.photo} alt={`Foto de ${profile.name}`} width={112} height={112} className="size-28 shrink-0 rounded-full object-cover ring-4 ring-coral/30 print:ring-0" />
           ) : (
             <div aria-hidden className="grid size-28 place-items-center rounded-full bg-linear-to-br from-coral to-sun font-display text-4xl font-bold text-white">
               {initials}
