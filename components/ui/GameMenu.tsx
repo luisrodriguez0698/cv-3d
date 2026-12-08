@@ -67,14 +67,14 @@ function ModeCard({ emoji, title, desc, tag, onClick, accent }: { emoji: string;
     <button
       type="button"
       onClick={onClick}
-      className="group flex flex-col items-start gap-1 rounded-2xl bg-white p-4 text-left shadow ring-1 ring-ink/10 transition hover:-translate-y-1 hover:shadow-xl focus-visible:ring-2 focus-visible:ring-coral"
+      className="group flex flex-col items-start gap-1 rounded-2xl bg-white p-4 text-left [@media(max-height:480px)]:p-3 shadow ring-1 ring-ink/10 transition hover:-translate-y-1 hover:shadow-xl focus-visible:ring-2 focus-visible:ring-coral"
       style={{ borderBottom: `4px solid ${accent}` }}
     >
-      <span className="text-4xl transition group-hover:scale-110" aria-hidden>
+      <span className="text-4xl transition group-hover:scale-110 [@media(max-height:480px)]:text-2xl" aria-hidden>
         {emoji}
       </span>
       <span className="font-display text-lg leading-tight font-bold">{title}</span>
-      <span className="text-xs leading-snug text-ink/60">{desc}</span>
+      <span className="text-xs leading-snug text-ink/60 [@media(max-height:480px)]:hidden">{desc}</span>
       <span className="mt-auto rounded-full bg-ink/5 px-2 py-0.5 text-[11px] font-bold text-ink/60">{tag}</span>
     </button>
   );
@@ -129,7 +129,7 @@ function SoloModes() {
       <button
         type="button"
         onClick={() => useMenu.setState({ tab: "online" })}
-        className="mt-4 flex w-full items-center justify-between gap-2 rounded-2xl bg-white/70 px-4 py-3 text-left text-sm ring-1 ring-ink/10 transition hover:bg-white"
+        className="mt-4 flex w-full items-center justify-between gap-2 rounded-2xl [@media(max-height:480px)]:mt-2 [@media(max-height:480px)]:py-2 bg-white/70 px-4 py-3 text-left text-sm ring-1 ring-ink/10 transition hover:bg-white"
       >
         <span>👥 ¿Con amigos? Crea una sala, invítalos y compitan en carreras en línea.</span>
         <span className="shrink-0 rounded-full bg-ink px-3 py-1 font-bold text-cream">Multijugador →</span>
@@ -327,13 +327,13 @@ export default function GameMenu() {
           onClick={() => useMenu.setState({ tab: t })}
           className={`shrink-0 rounded-full px-3 py-1.5 text-sm font-bold whitespace-nowrap transition sm:px-4 ${tab === t ? "bg-white text-ink shadow" : "text-ink/60"}`}
         >
-          {icon} <span className={always ? "" : "hidden sm:inline"}>{label}</span>
+          {icon} <span className={tab === t ? "" : garage ? "hidden" : always ? "" : "hidden sm:inline"}>{label}</span>
         </button>
       ))}
     </div>
   );
   const header = (
-    <div className="mb-4 flex items-center justify-between gap-3">
+    <div className="mb-4 flex items-center justify-between gap-3 [@media(max-height:480px)]:mb-2">
       {tabs}
       <button type="button" onClick={hide} className="rounded-full px-2 text-2xl leading-none text-ink/60 hover:text-ink" aria-label="Cerrar">
         ×
@@ -343,7 +343,7 @@ export default function GameMenu() {
 
   if (garage)
     return (
-      <div className="pointer-events-auto fixed inset-y-0 right-0 z-40 w-[min(400px,92vw)] overflow-y-auto bg-cream/95 p-5 text-ink shadow-2xl backdrop-blur">
+      <div className="pointer-events-auto fixed inset-y-0 right-0 z-40 w-[min(400px,92vw)] overflow-x-hidden overflow-y-auto bg-cream/95 p-5 [@media(max-height:480px)]:p-3 text-ink shadow-2xl backdrop-blur">
         {header}
         <Garage />
         <button type="button" onClick={hide} className="mt-5 w-full rounded-xl bg-coral px-3 py-2.5 font-bold text-white shadow">
@@ -354,7 +354,7 @@ export default function GameMenu() {
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-sm" onPointerDown={(e) => e.target === e.currentTarget && hide()}>
-      <div className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-3xl bg-cream p-5 text-ink shadow-2xl">
+      <div className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-3xl bg-cream p-5 text-ink shadow-2xl [@media(max-height:480px)]:p-3">
         {header}
         {tab === "ajustes" ? (
           <SettingsPanel />
@@ -362,7 +362,7 @@ export default function GameMenu() {
           <OnlineTab onClose={hide} />
         ) : (
           <>
-            <h2 className="mb-3 font-display text-2xl font-bold">¿Qué quieres hacer?</h2>
+            <h2 className="mb-3 font-display text-2xl font-bold [@media(max-height:480px)]:hidden">¿Qué quieres hacer?</h2>
             <SoloModes />
           </>
         )}

@@ -48,6 +48,8 @@ export const FLAG = { lights: 1, braking: 2, blinkL: 4, blinkR: 8, destroyed: 16
 const HEALTH_SHIFT = 7;
 /** Bit de "recién reaparecido" (protegido): por encima de la vida, que ocupa 7 bits. */
 const SPAWN_BIT = 1 << 14;
+/** Distancia entre centros a la que dos coches ya no se tocan (tras un choque vuelven a ser sólidos). */
+const HIT_SEPARATE = 4.6;
 /** Vida de un coche ajeno según sus banderas (las versiones viejas no la mandan: se toma como entero). */
 const healthOf = (flags: number) => (flags >= 1 << HEALTH_SHIFT ? ((flags >> HEALTH_SHIFT) & 127) - 1 : 100);
 const ENGINE_LOCAL = new Vector3(0, 0.75, 1.3);
@@ -177,7 +179,7 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
   /** Corrección pendiente (posición y giro) de la predicción anterior, que se desvanece sola. */
   const pred = useMemo(() => ({ at: -1, off: new Vector3(), rot: new Quaternion(), vx: 0, vy: 0, vz: 0, w: 0, shown: false }), []);
   /** Empujón local tras un choque: velocidad y giro extra que se frenan solos, y su desplazamiento acumulado. */
-  const kick = useMemo(() => ({ vx: 0, vz: 0, w: 0, x: 0, z: 0, yaw: 0, ghostUntil: 0 }), []);
+  const kick = useMemo(() => ({ vx: 0, vz: 0, w: 0, x: 0, z: 0, yaw: 0, ghostUntil: 0, settleAt: 0, hitGhost: false }), []);
   const glowMats = useMemo(
     () => ({
       head: new MeshBasicMaterial({ map: glowTexture(), color: "#fff1d6", transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, toneMapped: false }),
@@ -269,6 +271,12 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
         pred.rot.copy(quat).multiply(_qa.copy(_targetQ).invert());
       }
       pred.at = b.at;
+      // Ya llegó su estado con el empujón de verdad: lo que quedaba del empujón local se absorbe en la
+      // corrección suave de arriba (sin regresar hacia atrás y volver a salir, que se ve "trabado").
+      if (kick.settleAt && now > kick.settleAt) {
+        kick.vx = kick.vz = kick.w = kick.x = kick.z = kick.yaw = 0;
+        kick.settleAt = 0;
+      }
     }
     const decay = Math.exp(-dt / SMOOTH);
     pred.off.multiplyScalar(decay);
@@ -285,6 +293,9 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
       kick.vz += k.vz;
       kick.w += k.w;
       kick.ghostUntil = k.ghostUntil;
+      kick.hitGhost = true;
+      // Cuándo llegará su estado ya empujado: mi aviso hasta él, su siguiente envío y de vuelta.
+      kick.settleAt = now + oneWay * 2000 + 1000 / SEND_HZ + 60;
     }
     if (kick.vx !== 0 || kick.vz !== 0 || kick.x !== 0 || kick.z !== 0 || kick.w !== 0 || kick.yaw !== 0) {
       kick.x += kick.vx * dt;
@@ -294,7 +305,9 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
       kick.vx *= fv;
       kick.vz *= fv;
       kick.w *= fv;
-      const fo = Math.exp(-dt / 0.6);
+      // El desplazamiento se mantiene mientras esperamos su estado (si no, regresa y vuelve a salir);
+      // si nunca llega (se desconectó), se desvanece despacio.
+      const fo = kick.settleAt ? 1 : Math.exp(-dt / 0.6);
       kick.x *= fo;
       kick.z *= fo;
       kick.yaw *= fo;
@@ -314,13 +327,15 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     // Recién reaparecido (él o yo): protegido unos segundos y, después, hasta dejar de estar encimados.
     const spawning = (flags & SPAWN_BIT) !== 0 || now < carState.spawnGhostUntil;
     if (jump || localJump || spawning) ghost.current = true;
+    // Tras un choque, no vuelve a ser sólido mientras sigan encimados (si no, se traban a golpecitos).
+    if (kick.hitGhost && now > kick.ghostUntil && gap > HIT_SEPARATE) kick.hitGhost = false;
     else if (ghost.current && gap > 7) ghost.current = false;
     // Carrera: fantasmas en la parrilla, los primeros segundos y, si así se eligió, toda la carrera.
     const race = useRace.getState();
     const raceGhost = race.stage === "loading" || race.stage === "countdown" || (race.stage === "running" && (race.config.ghost || raceClock.time < 5));
     const col = collider.current;
     // Justo después de un choque resuelto, no hace de muro (el rebote ya lo calculó lib/carHits).
-    const want = ghost.current || raceGhost || now < kick.ghostUntil;
+    const want = ghost.current || raceGhost || now < kick.ghostUntil || kick.hitGhost;
     if (col && col.isSensor() !== want) col.setSensor(want);
     if (v) v.userData.ghost = want;
     // Parpadea mientras está protegido tras reaparecer.

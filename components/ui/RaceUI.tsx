@@ -91,7 +91,7 @@ const Label = ({ children }: { children: React.ReactNode }) => <p className="mt-
 
 const Panel = ({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) => (
   <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-ink/45 p-3 backdrop-blur-sm">
-    <div className={`max-h-[94dvh] w-full ${wide ? "max-w-2xl" : "max-w-lg"} overflow-y-auto rounded-3xl bg-cream p-4 text-ink shadow-2xl sm:p-5`}>{children}</div>
+    <div className={`max-h-[94dvh] w-full ${wide ? "max-w-2xl" : "max-w-lg"} overflow-y-auto rounded-3xl bg-cream p-4 text-ink shadow-2xl sm:p-5 [@media(max-height:480px)]:p-3`}>{children}</div>
   </div>
 );
 
@@ -107,11 +107,11 @@ function TrackCard({ id, selected, onPick, disabled, laps, footer }: { id: Track
       onClick={onPick}
       className={`flex flex-col items-center rounded-2xl p-2.5 text-center transition disabled:cursor-default ${selected ? "bg-white shadow ring-2 ring-coral" : "bg-white/70 ring-1 ring-ink/10 enabled:hover:bg-white"}`}
     >
-      <span className="text-3xl" aria-hidden>
+      <span className="text-3xl [@media(max-height:480px)]:text-2xl" aria-hidden>
         {t.emoji}
       </span>
       <span className="font-display text-sm leading-tight font-bold">{t.name}</span>
-      <span className="mt-0.5 text-[11px] leading-tight text-ink/60">{t.desc}</span>
+      <span className="mt-0.5 text-[11px] leading-tight text-ink/60 [@media(max-height:480px)]:hidden">{t.desc}</span>
       <span className="mt-1 text-[11px] font-bold text-ink/50">
         {(t.length / 1000).toFixed(2)} km · {t.jumps.length} salto{t.jumps.length === 1 ? "" : "s"}
       </span>
@@ -194,8 +194,8 @@ function Lobby() {
         <h2 className="font-display text-2xl font-bold">{solo ? "⏱️ Contrarreloj" : "🏁 Carrera en línea"}</h2>
         {!solo && <span className="rounded-full bg-white px-3 py-1 text-xs font-bold ring-1 ring-ink/10">Sala {useMP.getState().code}</span>}
       </div>
-      <p className="mb-1 rounded-xl bg-white px-3 py-2 text-xs text-ink/70">
-        {solo ? "Corres solo contra el reloj en el mundo de carreras. Tu mejor tiempo se guarda en este dispositivo." : host ? "Elige la pista; la salida se activa cuando todos den «Listo». Se corre en el mundo de carreras; al terminar se vota la siguiente." : meReady ? "¡Listo! Espera a que el anfitrión dé la salida." : "Sala de espera: elige tu vehículo y tu color, y dale «✅ ¡Listo!». El anfitrión arranca cuando todos estén listos."}
+      <p className={`mb-1 rounded-xl bg-white px-3 py-2 text-xs text-ink/70 ${solo || host || meReady ? "[@media(max-height:480px)]:hidden" : ""}`}>
+        {solo ? "Corres solo contra el reloj en el mundo de carreras. Tu mejor tiempo se guarda en este dispositivo." : host ? "Elige la pista; la salida se activa cuando todos den «Listo». Se corre en el mundo de carreras; al terminar tú decides si repetir u otra pista." : meReady ? "¡Listo! Espera a que el anfitrión dé la salida." : "Sala de espera: elige tu vehículo y tu color, y dale «✅ ¡Listo!». El anfitrión arranca cuando todos estén listos."}
       </p>
 
       <Label>Pista</Label>
@@ -231,7 +231,7 @@ function Lobby() {
           <p className="mt-1 text-xs text-ink/60">{config.ghost ? "Nadie choca con nadie: carrera limpia." : "Puedes empujar a los demás (los primeros 5 s siempre son fantasma)."}</p>
         </>
       )}
-      <p className="mt-2 rounded-xl bg-white px-3 py-2 text-xs text-ink/70 ring-1 ring-ink/10">🎲 Clima aleatorio: se sortea al dar la salida. Al volver al mundo abierto regresa el clima de antes.</p>
+      <p className="mt-2 rounded-xl bg-white px-3 py-2 text-xs text-ink/70 ring-1 ring-ink/10 [@media(max-height:480px)]:hidden">🎲 Clima aleatorio: se sortea al dar la salida. Al volver al mundo abierto regresa el clima de antes.</p>
 
       <CarPicker />
       {!solo && (
@@ -271,7 +271,8 @@ function Lobby() {
         </>
       )}
 
-      <div className="mt-4 flex gap-2">
+      {/* Fijos abajo: en pantallas bajas (celular en horizontal) la salida queda siempre a la mano. */}
+      <div className="sticky -bottom-4 z-10 -mx-4 mt-4 flex gap-2 bg-cream px-4 pt-2 pb-4 sm:-bottom-5 sm:-mx-5 sm:px-5 sm:pb-5 [@media(max-height:480px)]:-bottom-3 [@media(max-height:480px)]:-mx-3 [@media(max-height:480px)]:px-3 [@media(max-height:480px)]:pb-3">
         <button type="button" onClick={() => leaveRace()} className="rounded-xl bg-ink/10 px-4 py-2.5 text-sm font-bold">
           {host ? "Cancelar" : "Salir"}
         </button>

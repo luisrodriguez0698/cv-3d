@@ -44,7 +44,7 @@ function Join() {
   return (
     <div className="grid gap-3 md:grid-cols-2">
       <Profile />
-      <div className="grid gap-3">
+      <div className="grid min-w-0 grid-cols-1 gap-3">
         {busy && <p className="rounded-xl bg-white px-3 py-2 text-sm font-bold">⏳ Conectando{code ? ` a la sala ${code}` : ""}…</p>}
         {status === "full" && <p className="rounded-xl bg-[#ffe2dc] px-3 py-2 text-sm font-bold">Esa sala está llena ({max} jugadores).</p>}
         {status === "error" && <p className="rounded-xl bg-[#ffe2dc] px-3 py-2 text-sm font-bold">No se pudo conectar. Revisa tu internet e inténtalo de nuevo.</p>}
@@ -74,7 +74,8 @@ function Join() {
               onChange={(e) => setJoinCode(normalizeCode(e.target.value))}
               placeholder="CÓDIGO"
               aria-label="Código de la sala"
-              className="min-w-0 flex-1 rounded-xl bg-cream px-3 py-2 text-center font-bold tracking-[0.2em] uppercase ring-1 ring-ink/15 outline-none focus:ring-2 focus:ring-coral"
+              size={1}
+              className="w-0 min-w-0 flex-1 rounded-xl bg-cream px-3 py-2 text-center font-bold tracking-[0.2em] uppercase ring-1 ring-ink/15 outline-none focus:ring-2 focus:ring-coral"
             />
             <button type="submit" disabled={joinCode.length < 4 || busy} className="rounded-xl bg-ink px-4 py-2 font-bold text-cream disabled:opacity-40">
               Entrar
@@ -132,11 +133,11 @@ function Lobby({ onClose }: { onClose: () => void }) {
   const empty = Math.max(0, Math.min(max, 4) - rows.length);
 
   return (
-    <div className="grid gap-3 md:grid-cols-[1fr_1.15fr]">
-      <div className="grid content-start gap-3">
+    <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
+      <div className="grid min-w-0 grid-cols-1 content-start gap-3">
         <Card className="text-center">
           <Label>Código de la sala</Label>
-          <button type="button" onClick={() => share("code")} className="font-display text-4xl font-bold tracking-[0.25em]" title="Copiar código">
+          <button type="button" onClick={() => share("code")} className="font-display text-4xl font-bold tracking-[0.25em] [@media(max-height:480px)]:text-3xl" title="Copiar código">
             {code}
           </button>
           <div className="mt-2 flex justify-center gap-2">
@@ -187,7 +188,7 @@ function Lobby({ onClose }: { onClose: () => void }) {
           </div>
         </Card>
       </div>
-      <div className="grid content-start gap-3">
+      <div className="grid min-w-0 grid-cols-1 content-start gap-3">
         <Card>
           <div className="mb-2 flex items-center justify-between">
             <Label>
