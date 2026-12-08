@@ -17,7 +17,8 @@ import { TourButton } from "./TourCard";
 import { RallyButton } from "./RallyHUD";
 import { PhotoButton } from "./PhotoMode";
 import { cv } from "@/data/cv";
-import { MultiplayerButton } from "./Multiplayer";
+import { MultiplayerButton, PlayerListButton } from "./Multiplayer";
+import { PlayButton } from "./GameMenu";
 import { useMP } from "@/lib/multiplayer";
 
 const MENU_ID = "menu";
@@ -169,7 +170,12 @@ function MobileMenu() {
 function MobileRoomChip() {
   const online = useMP((s) => s.status === "online");
   if (!online) return null;
-  return <MultiplayerButton className="pointer-events-auto origin-top scale-90" />;
+  return (
+    <div className="flex items-center gap-1.5">
+      <MultiplayerButton className="pointer-events-auto origin-top scale-90" />
+      <PlayerListButton />
+    </div>
+  );
 }
 
 /** Interfaz para móvil en horizontal. Los mensajes comunes (avisos, prompts) los pone el HUD. */
@@ -187,6 +193,7 @@ export default function MobileHUD({ zonePill }: { zonePill: React.ReactNode }) {
         </div>
         <MissionChip />
         <MobileRoomChip />
+        <PlayButton className="pointer-events-auto" />
         <button
           type="button"
           onClick={() => setOpenPanel(MENU_ID)}

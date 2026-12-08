@@ -24,12 +24,14 @@ import MudPits from "./MudPits";
 import Sierra from "./Sierra";
 import Desert from "./Desert";
 import RemoteCars from "./RemoteCars";
+import OnlineRace from "./OnlineRace";
 import TrafficLights from "./TrafficLights";
 import Wildlife from "./Wildlife";
 import Atmosphere from "./Atmosphere";
 import PhotoCapture from "./PhotoCapture";
 import { LookoutPhysics, LookoutSigns } from "./Lookout";
 import { useGame, type Quality } from "@/store/useGame";
+import { useSettings } from "@/lib/settings";
 
 const DPR: Record<Quality, [number, number]> = {
   high: [1, 1.75],
@@ -74,6 +76,7 @@ function World() {
       <Grass />
       <Creek />
       <Desert />
+      <OnlineRace />
       <MudPits />
       <Wildlife />
       <Atmosphere />
@@ -107,6 +110,7 @@ export default function Experience() {
       <PerformanceMonitor
         flipflops={2}
         onDecline={() => {
+          if (useSettings.getState().graphics !== "auto") return;
           const q = useGame.getState().quality;
           if (q === "high") setQuality("medium");
           else if (q === "medium") setQuality("low");

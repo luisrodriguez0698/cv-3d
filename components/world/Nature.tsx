@@ -28,6 +28,7 @@ import { BEACH_START, desertWeight, effectiveRadius, heightAt } from "@/lib/terr
 import { emitParticles } from "./fx/Particles";
 import { useGame, type Quality } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
+import { registerBreaker, shareBreak } from "@/lib/worldSync";
 
 const COUNTS: Record<Quality, { trees: number; rocks: number; bushes: number; cacti: number }> = {
   high: { trees: 260, rocks: 70, bushes: 220, cacti: 70 },
@@ -342,41 +343,60 @@ export function BreakableColliders({ trees }: { trees: TreeData[] }) {
   }, [trees]);
   const brokenLamps = useWorld((s) => s.brokenLamps);
 
-  const onTree = (t: TreeData) => (payload: CollisionEnterPayload) =>
-    tryBreak(payload, BREAK_SPEED.tree, (dx, dz, speed) => {
-      const w = useWorld.getState();
-      if (!w.breakTree(t.index)) return;
-      emitParticles({ kind: "smoke", position: { x: t.x, y: t.y + 1, z: t.z }, count: 10, spread: 1.5, speedJitter: 1.5, size: [0.4, 0.8], color: "#c9b48f" });
-      emitParticles({ kind: "smoke", position: { x: t.x, y: t.y + 3.5 * t.s, z: t.z }, count: 8, spread: 2, speedJitter: 2, size: [0.25, 0.45], color: `#${t.color.getHexString()}` });
-      w.addDebris({
-        object: buildTree(t),
-        position: [t.x, t.y + 0.05, t.z],
-        quaternion: [0, 0, 0, 1],
-        linvel: [dx * speed * 0.35, 1.5, dz * speed * 0.35],
-        // Vuelca en la dirección del golpe.
-        angvel: [dz * speed * 0.18, (Math.random() - 0.5) * 1.5, -dx * speed * 0.18],
-        mass: 40,
-        ttl: 0,
-        collider: "hull",
-      });
+  /** Derriba un árbol (golpe propio o aviso de otro jugador). speed 0: solo desaparece (al entrar a la sala). */
+  const fellTree = (t: TreeData, dx: number, dz: number, speed: number) => {
+    const w = useWorld.getState();
+    if (!w.breakTree(t.index)) return;
+    shareBreak("tree", t.index, dx, dz, speed);
+    if (speed <= 0) return;
+    emitParticles({ kind: "smoke", position: { x: t.x, y: t.y + 1, z: t.z }, count: 10, spread: 1.5, speedJitter: 1.5, size: [0.4, 0.8], color: "#c9b48f" });
+    emitParticles({ kind: "smoke", position: { x: t.x, y: t.y + 3.5 * t.s, z: t.z }, count: 8, spread: 2, speedJitter: 2, size: [0.25, 0.45], color: `#${t.color.getHexString()}` });
+    w.addDebris({
+      object: buildTree(t),
+      position: [t.x, t.y + 0.05, t.z],
+      quaternion: [0, 0, 0, 1],
+      linvel: [dx * speed * 0.35, 1.5, dz * speed * 0.35],
+      // Vuelca en la dirección del golpe.
+      angvel: [dz * speed * 0.18, (Math.random() - 0.5) * 1.5, -dx * speed * 0.18],
+      mass: 40,
+      ttl: 0,
+      collider: "hull",
     });
+  };
 
-  const onLamp = (i: number, x: number, z: number) => (payload: CollisionEnterPayload) =>
-    tryBreak(payload, BREAK_SPEED.lamp, (dx, dz, speed) => {
-      const w = useWorld.getState();
-      if (!w.breakLamp(i)) return;
-      emitParticles({ kind: "fire", position: { x, y: 4.6, z }, count: 16, speedJitter: 3, velocity: { x: 0, y: 1, z: 0 }, gravity: 10, size: [0.05, 0.1], life: [0.3, 0.7], grow: 0.2, color: "#ffe39a" });
-      w.addDebris({
-        object: buildLamp(),
-        position: [x, 0.05, z],
-        quaternion: [0, 0, 0, 1],
-        linvel: [dx * speed * 0.5, 2, dz * speed * 0.5],
-        angvel: [dz * speed * 0.35, 0, -dx * speed * 0.35],
-        mass: 15,
-        ttl: 0,
-        collider: "cuboid",
-      });
+  const breakLampAt = (i: number, dx: number, dz: number, speed: number) => {
+    const l = LAMPS[i];
+    const w = useWorld.getState();
+    if (!l || !w.breakLamp(i)) return;
+    shareBreak("lamp", i, dx, dz, speed);
+    if (speed <= 0) return;
+    emitParticles({ kind: "fire", position: { x: l.x, y: 4.6, z: l.z }, count: 16, speedJitter: 3, velocity: { x: 0, y: 1, z: 0 }, gravity: 10, size: [0.05, 0.1], life: [0.3, 0.7], grow: 0.2, color: "#ffe39a" });
+    w.addDebris({
+      object: buildLamp(),
+      position: [l.x, 0.05, l.z],
+      quaternion: [0, 0, 0, 1],
+      linvel: [dx * speed * 0.5, 2, dz * speed * 0.5],
+      angvel: [dz * speed * 0.35, 0, -dx * speed * 0.35],
+      mass: 15,
+      ttl: 0,
+      collider: "cuboid",
     });
+  };
+
+  // Avisos de otros jugadores de la sala.
+  const byIndex = useMemo(() => new Map(trees.map((t) => [t.index, t])), [trees]);
+  useEffect(
+    () =>
+      registerBreaker("tree", (i, dx, dz, speed) => {
+        const t = byIndex.get(i);
+        if (t) fellTree(t, dx, dz, speed);
+      }),
+    [byIndex],
+  );
+  useEffect(() => registerBreaker("lamp", breakLampAt), []);
+
+  const onTree = (t: TreeData) => (payload: CollisionEnterPayload) => tryBreak(payload, BREAK_SPEED.tree, (dx, dz, speed) => fellTree(t, dx, dz, speed));
+  const onLamp = (i: number) => (payload: CollisionEnterPayload) => tryBreak(payload, BREAK_SPEED.lamp, (dx, dz, speed) => breakLampAt(i, dx, dz, speed));
 
   return (
     <>
@@ -389,7 +409,7 @@ export function BreakableColliders({ trees }: { trees: TreeData[] }) {
       </RigidBody>
       <RigidBody type="fixed" colliders={false} name="lamps">
         {LAMPS.map((l, i) =>
-          brokenLamps.has(i) ? null : <CylinderCollider key={i} args={[2.2, 0.18]} position={[l.x, 2.2, l.z]} onCollisionEnter={onLamp(i, l.x, l.z)} />,
+          brokenLamps.has(i) ? null : <CylinderCollider key={i} args={[2.2, 0.18]} position={[l.x, 2.2, l.z]} onCollisionEnter={onLamp(i)} />,
         )}
       </RigidBody>
     </>

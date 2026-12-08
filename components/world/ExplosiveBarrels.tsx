@@ -1,11 +1,12 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { CylinderCollider, RigidBody, useRapier, type CollisionEnterPayload, type RapierRigidBody } from "@react-three/rapier";
 import { CylinderGeometry, MeshStandardMaterial } from "three";
 import { EXPLOSIVE_BARRELS } from "@/lib/world";
 import { useWorld } from "@/store/useWorld";
 import { explode } from "./fx/explode";
+import { registerBreaker, shareBreak } from "@/lib/worldSync";
 
 const bodyGeo = new CylinderGeometry(0.42, 0.42, 1.05, 14);
 const ringGeo = new CylinderGeometry(0.44, 0.44, 0.1, 14);
@@ -28,6 +29,7 @@ export default function ExplosiveBarrels() {
     const fire = () => {
       const b = bodies.current[i];
       if (!b || !useWorld.getState().explodeBarrel(i)) return;
+      shareBreak("barrel", i, 0, 0, 1);
       const p = b.translation();
       explode(world, p, { radius: 10, force: 15, carDamage: 45, ignoreHandle: b.handle });
       // Reacción en cadena con los barriles cercanos.
@@ -40,6 +42,17 @@ export default function ExplosiveBarrels() {
     if (delayMs > 0) window.setTimeout(fire, delayMs);
     else fire();
   };
+
+  // Barril que estalló en la pantalla de otro jugador: aquí también (speed 0 = solo quitarlo).
+  useEffect(
+    () =>
+      registerBreaker("barrel", (i, _dx, _dz, speed) => {
+        if (speed > 0) detonate(i);
+        else useWorld.getState().explodeBarrel(i);
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [world],
+  );
 
   const onHit = (i: number) => (payload: CollisionEnterPayload) => {
     const self = bodies.current[i];

@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { MAX_NAME, PAINTS, createRoom, inviteLink, joinRoom, leaveRoom, normalizeCode, sendChat, useMP } from "@/lib/multiplayer";
+import { MAX_NAME, PAINTS, createRoom, inviteLink, joinRoom, leaveRoom, normalizeCode, remote, sendChat, useMP } from "@/lib/multiplayer";
+import { VEHICLES, decodeCar } from "@/lib/garage";
+import { carState } from "@/lib/carState";
+import { remoteMotion } from "@/lib/carHits";
+import { disableVoice, enableVoice, toggleMute, useVoice } from "@/lib/voice";
 
 /**
  * Interfaz del multijugador: botón de la barra, panel de sala (nombre, color, crear / unirse,
@@ -58,6 +62,53 @@ function Swatches() {
   );
 }
 
+/** Botón del micrófono: activar la voz por proximidad, silenciar o apagar. */
+export function VoiceButton({ className = "" }: { className?: string }) {
+  const enabled = useVoice((s) => s.enabled);
+  const muted = useVoice((s) => s.muted);
+  const me = useVoice((s) => s.meSpeaking);
+  const error = useVoice((s) => s.error);
+  const [busy, setBusy] = useState(false);
+  if (!enabled)
+    return (
+      <div className={`pointer-events-auto flex flex-col gap-1 ${className}`}>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={async (e) => {
+            e.currentTarget.blur();
+            setBusy(true);
+            await enableVoice();
+            setBusy(false);
+          }}
+          title="Hablar con los jugadores que estén cerca"
+          className="w-fit rounded-full bg-ink/70 px-3 py-1.5 text-sm font-bold text-white shadow backdrop-blur hover:bg-ink/85 disabled:opacity-60"
+        >
+          🎙️ {busy ? "Pidiendo micrófono…" : "Activar voz"}
+        </button>
+        {error && <p className="max-w-60 rounded-lg bg-[#ffe2dc] px-2 py-1 text-xs font-bold text-ink">{error}</p>}
+      </div>
+    );
+  return (
+    <div className={`pointer-events-auto flex w-fit items-center gap-1 rounded-full bg-ink/70 p-1 text-sm font-bold text-white shadow backdrop-blur ${className}`}>
+      <button
+        type="button"
+        onClick={(e) => {
+          toggleMute();
+          e.currentTarget.blur();
+        }}
+        title={muted ? "Activar micrófono" : "Silenciar micrófono"}
+        className={`rounded-full px-2.5 py-1 transition ${muted ? "bg-[#ff5d5d]" : me ? "bg-[#22c38e]" : "bg-white/15"}`}
+      >
+        {muted ? "🔇 Silenciado" : me ? "🎙️ Hablando" : "🎙️ Voz activa"}
+      </button>
+      <button type="button" onClick={() => disableVoice()} title="Apagar la voz" className="rounded-full px-2 py-1 text-white/70 hover:text-white" aria-label="Apagar la voz">
+        ×
+      </button>
+    </div>
+  );
+}
+
 /** Panel de la sala. */
 export function MultiplayerPanel() {
   const open = useMP((s) => s.panelOpen);
@@ -68,6 +119,7 @@ export function MultiplayerPanel() {
   const players = useMP((s) => s.players);
   const max = useMP((s) => s.max);
   const setName = useMP((s) => s.setName);
+  const speaking = useVoice((s) => s.speaking);
   const close = () => useMP.getState().setPanelOpen(false);
   const [joinCode, setJoinCode] = useState("");
   const [copied, setCopied] = useState(false);
@@ -144,10 +196,20 @@ export function MultiplayerPanel() {
                 <li key={p.id} className="flex items-center gap-2 rounded-xl bg-white px-3 py-1.5 text-sm font-bold ring-1 ring-ink/10">
                   <span className="size-3 rounded-full" style={{ background: p.color }} />
                   {p.name}
+                  {p.voice && (
+                    <span className={`ml-auto text-xs ${speaking[p.id] ? "" : "opacity-40"}`} title="Tiene la voz activada">
+                      🎙️
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
-            <p className="mb-3 text-xs text-ink/60">💬 Pulsa Enter para escribir en el chat.</p>
+            <div className="mb-3 rounded-2xl bg-white p-3 ring-1 ring-ink/10">
+              <p className="mb-2 text-xs leading-relaxed text-ink/70">
+                🎙️ <b>Voz por proximidad:</b> escuchas a quien esté cerca de ti (a unos 70 m), más fuerte mientras más cerca. 💬 Enter: chat. 📶 Mantén Tab para ver a los jugadores y su conexión.
+              </p>
+              <VoiceButton />
+            </div>
             <button type="button" onClick={() => leaveRoom()} className="w-full rounded-xl bg-ink/10 px-3 py-2 text-sm font-bold hover:bg-ink/15">
               Salir de la sala
             </button>
@@ -236,6 +298,7 @@ export function ChatOverlay({ touch = false }: { touch?: boolean }) {
           )}
         </p>
       ))}
+      {!chatOpen && <VoiceButton className={touch ? "" : "mb-1"} />}
       {chatOpen ? (
         <form
           className="pointer-events-auto"
@@ -269,6 +332,168 @@ export function ChatOverlay({ touch = false }: { touch?: boolean }) {
           </button>
         )
       )}
+    </div>
+  );
+}
+
+/** Calidad de la conexión según la latencia (ms). */
+function quality(ping: number | null, lost: boolean) {
+  if (lost) return { bars: 0, color: "#ff5d5d", label: "sin señal" };
+  if (ping === null || ping <= 0) return { bars: 2, color: "#9a95a8", label: "midiendo…" };
+  if (ping < 80) return { bars: 4, color: "#22c38e", label: "excelente" };
+  if (ping < 150) return { bars: 3, color: "#9bd14b", label: "buena" };
+  if (ping < 250) return { bars: 2, color: "#ffb020", label: "regular" };
+  return { bars: 1, color: "#ff5d5d", label: "mala" };
+}
+
+function Bars({ n, color }: { n: number; color: string }) {
+  return (
+    <span className="inline-flex items-end gap-[2px]" aria-hidden>
+      {[1, 2, 3, 4].map((i) => (
+        <span key={i} className="w-[4px] rounded-sm" style={{ height: 3 + i * 3, background: i <= n ? color : "rgba(255,255,255,0.18)" }} />
+      ))}
+    </span>
+  );
+}
+
+/** Botón (móvil) para ver la lista de jugadores. */
+export function PlayerListButton({ className = "" }: { className?: string }) {
+  const online = useMP((s) => s.status === "online");
+  const ping = useMP((s) => s.ping);
+  if (!online) return null;
+  const q = quality(ping, false);
+  return (
+    <button
+      type="button"
+      onClick={() => useMP.getState().setListOpen(!useMP.getState().listOpen)}
+      className={`pointer-events-auto flex items-center gap-1.5 rounded-full bg-ink/70 px-2.5 py-1.5 text-xs font-bold text-white shadow backdrop-blur ${className}`}
+      aria-label="Ver jugadores conectados"
+    >
+      <Bars n={q.bars} color={q.color} />
+      {ping ? `${ping} ms` : "…"}
+    </button>
+  );
+}
+
+/**
+ * Lista de jugadores (mantén Tab en PC; botón de señal en móvil): quién está, con qué vehículo,
+ * a qué distancia, y la calidad de su conexión (latencia de cada uno con la sala).
+ */
+export function PlayerList({ touch = false }: { touch?: boolean }) {
+  const online = useMP((s) => s.status === "online");
+  const open = useMP((s) => s.listOpen);
+  const players = useMP((s) => s.players);
+  const name = useMP((s) => s.name);
+  const color = useMP((s) => s.color);
+  const car = useMP((s) => s.car);
+  const ping = useMP((s) => s.ping);
+  const hostId = useMP((s) => s.hostId);
+  const selfId = useMP((s) => s.selfId);
+  const code = useMP((s) => s.code);
+  const max = useMP((s) => s.max);
+  const [, tick] = useState(0);
+
+  // Tab: se muestra mientras se mantiene pulsado.
+  useEffect(() => {
+    if (!online) return;
+    const typing = (e: KeyboardEvent) => e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    const down = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || typing(e)) return;
+      e.preventDefault();
+      if (!e.repeat) useMP.getState().setListOpen(true);
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      e.preventDefault();
+      if (!touch) useMP.getState().setListOpen(false);
+    };
+    const blur = () => !touch && useMP.getState().setListOpen(false);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
+    };
+  }, [online, touch]);
+
+  useEffect(() => {
+    if (!open) return;
+    const id = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [open]);
+
+  if (!online || !open) return null;
+  const now = performance.now();
+  const me = carState.position;
+  const rows = [
+    { id: selfId ?? "yo", name: name.trim() || "Piloto", color, type: car.type, ping, lost: false, dist: null as number | null, self: true, voice: false },
+    ...players.map((p) => {
+      const last = remote.get(p.id)?.at(-1);
+      const m = remoteMotion.get(p.id);
+      return {
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        type: decodeCar(p.car).type,
+        ping: last ? (last.d[11] ?? null) : null,
+        lost: !last || now - last.at > 3500,
+        dist: m ? Math.hypot(m.x - me.x, m.z - me.z) : null,
+        self: false,
+        voice: !!p.voice,
+      };
+    }),
+  ];
+
+  return (
+    <div className="pointer-events-none absolute inset-0 z-40 flex items-start justify-center pt-[12vh]">
+      <div className="pointer-events-auto w-[min(560px,92vw)] overflow-hidden rounded-2xl bg-ink/85 text-white shadow-2xl ring-1 ring-white/10 backdrop-blur">
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5">
+          <p className="font-display text-lg font-bold">
+            👥 Sala {code} <span className="text-sm font-normal text-white/60">· {players.length + 1}/{max}</span>
+          </p>
+          {touch ? (
+            <button type="button" onClick={() => useMP.getState().setListOpen(false)} className="rounded-full px-2 text-2xl leading-none text-white/70" aria-label="Cerrar">
+              ×
+            </button>
+          ) : (
+            <span className="text-xs text-white/50">suelta Tab para cerrar</span>
+          )}
+        </div>
+        <div className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-x-4 px-4 py-1 text-[11px] font-bold tracking-wider text-white/40 uppercase">
+          <span>Piloto</span>
+          <span>Vehículo</span>
+          <span className="text-right">Distancia</span>
+          <span className="text-right">Conexión</span>
+        </div>
+        <ul className="max-h-[60vh] overflow-y-auto pb-2">
+          {rows.map((r) => {
+            const q = quality(r.ping, r.lost);
+            const v = VEHICLES[r.type];
+            return (
+              <li key={r.id} className={`grid grid-cols-[1fr_auto_auto_auto] items-center gap-x-4 px-4 py-1.5 text-sm ${r.self ? "bg-white/10" : ""}`}>
+                <span className="flex min-w-0 items-center gap-2 font-bold">
+                  <span className="size-3 shrink-0 rounded-full" style={{ background: r.color }} />
+                  <span className="truncate">{r.name}</span>
+                  {r.self && <span className="font-normal text-white/50">(tú)</span>}
+                  {r.id === hostId && <span title="Anfitrión">👑</span>}
+                  {r.voice && <span title="Voz activa">🎙️</span>}
+                </span>
+                <span className="text-white/80" title={v.name}>
+                  {v.emoji} <span className="hidden sm:inline">{v.name}</span>
+                </span>
+                <span className="text-right text-white/70 tabular-nums">{r.dist === null ? "—" : `${Math.round(r.dist)} m`}</span>
+                <span className="flex items-center justify-end gap-2 tabular-nums" title={q.label}>
+                  <span style={{ color: q.color }}>{r.lost ? "sin señal" : r.ping ? `${r.ping} ms` : "…"}</span>
+                  <Bars n={q.bars} color={q.color} />
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+        <p className="border-t border-white/10 px-4 py-2 text-[11px] text-white/45">Latencia: lo que tarda un mensaje en ir a la sala y volver. Menos de 150 ms se juega fluido.</p>
+      </div>
     </div>
   );
 }

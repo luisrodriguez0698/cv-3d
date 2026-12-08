@@ -1,5 +1,8 @@
 "use client";
 
+import { TRACKS, leaveRace, raceClock, useRace } from "@/lib/race";
+import { setVoiceVolume, useVoice, voicePeers } from "@/lib/voice";
+import { useSettings } from "@/lib/settings";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
 import HUD from "@/components/ui/HUD";
@@ -32,7 +35,7 @@ import { useRally } from "@/store/useRally";
 import { wildlifeDebug } from "@/components/world/Wildlife";
 import { drivetrain } from "@/lib/drivetrain";
 import { trafficDebug } from "@/lib/traffic";
-import { joinRoom, leaveRoom, normalizeCode, useMP } from "@/lib/multiplayer";
+import { joinRoom, leaveRoom, normalizeCode, remote, useMP } from "@/lib/multiplayer";
 
 // El mundo 3D solo existe en el navegador (WebGL + WASM): sin SSR.
 const Experience = dynamic(() => import("./Experience"), { ssr: false });
@@ -48,6 +51,17 @@ function detectQuality(): Quality {
 export default function DriveClient() {
   const [helpVisible, setHelpVisible] = useState(true);
   const [ready, setReady] = useState(false);
+
+  // Ajustes: volúmenes y calidad gráfica fija (si no es automática).
+  useEffect(() => {
+    const apply = (st: ReturnType<typeof useSettings.getState>) => {
+      gameAudio.setVolumes({ master: st.master, engine: st.engine, effects: st.effects, ambient: st.ambient, players: st.players });
+      setVoiceVolume(st.voice);
+      if (st.graphics !== "auto" && useGame.getState().quality !== st.graphics) useGame.getState().setQuality(st.graphics);
+    };
+    apply(useSettings.getState());
+    return useSettings.subscribe(apply);
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -68,7 +82,7 @@ export default function DriveClient() {
     }
     // Herramientas de prueba: /drive?debug expone el estado en window.__cv.
     if (new URLSearchParams(window.location.search).has("debug")) {
-      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug, mp: useMP };
+      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug, mp: useMP, remote, race: useRace, leaveRace, raceClock, tracks: TRACKS, voice: useVoice, voicePeers };
     }
   }, []);
 

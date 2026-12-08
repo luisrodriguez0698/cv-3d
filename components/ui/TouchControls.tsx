@@ -5,6 +5,9 @@ import { input, touch } from "@/lib/input";
 import { useGame } from "@/store/useGame";
 import { cameraControl, toggleCockpit } from "@/lib/cameraControl";
 import { cycleWipers, shift, toggleBlinker } from "@/lib/vehicle";
+import { useMP } from "@/lib/multiplayer";
+import { useRace } from "@/lib/race";
+import { useMenu } from "./GameMenu";
 
 /** ¿Pantalla táctil? (se decide en el navegador). */
 export function useIsTouch() {
@@ -231,18 +234,23 @@ export default function TouchControls() {
   const manual = useGame((s) => s.transmission === "manual");
   // Con un control conectado, los botones en pantalla sobran (se maneja con el control).
   const gamepad = useGame((s) => s.gamepad);
+  // Menú de juego, garaje, sala, lobby o resultados: tapan la pantalla y los botones estorban.
+  const menuOpen = useMenu((s) => s.open);
+  const roomOpen = useMP((s) => s.panelOpen);
+  const raceOverlay = useRace((s) => s.stage === "lobby" || s.stage === "results");
+  const covered = !!openPanel || menuOpen || roomOpen || raceOverlay;
 
   // Soltar todo si los controles desaparecen (panel abierto, etc.).
   useEffect(() => {
-    if (openPanel) {
+    if (covered) {
       pressed.left = pressed.right = pressed.gas = pressed.brake = false;
       touch.handbrake = false;
       touch.horn = false;
       syncTouch();
     }
-  }, [openPanel]);
+  }, [covered]);
 
-  if (!isTouch || gamepad || phase !== "playing" || openPanel || intro === "playing" || photoMode) return null;
+  if (!isTouch || gamepad || phase !== "playing" || covered || intro === "playing" || photoMode) return null;
 
   return (
     <div

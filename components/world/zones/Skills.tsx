@@ -11,6 +11,7 @@ import { skillCategoryLabel, type Skill, type SkillCategory } from "@/data/cv";
 import { useWorld } from "@/store/useWorld";
 import { useGame } from "@/store/useGame";
 import { gameAudio } from "@/lib/audio";
+import { carState } from "@/lib/carState";
 import { FONT } from "../Props";
 
 export const CATEGORY_COLOR: Record<SkillCategory, string> = {
@@ -23,6 +24,8 @@ export const CATEGORY_COLOR: Record<SkillCategory, string> = {
 const BW = 2.4;
 const BH = 1.2;
 const BD = 1.2;
+/** Solo cuentan los bloques que tumbas tú (cerca de tu coche), no los que empuja otro jugador. */
+const MINE_RADIUS = 9;
 /** Velocidad a partir de la cual el bloque "sale volando" y muestra su nivel. */
 const POP_SPEED = 1.8;
 const POPUP_TIME = 3.2;
@@ -107,9 +110,13 @@ export function SkillBlocks() {
       const v = body.linvel();
       if (Math.hypot(v.x, v.y, v.z) > POP_SPEED && now - lastPop.current[i]! > POPUP_TIME + 1) {
         lastPop.current[i] = now;
-        discoverSkill(b.skill.name);
-        useGame.getState().pushSkillToast({ name: b.skill.name, level: b.skill.level, category: b.skill.category });
-        gameAudio.chime(b.skill.level);
+        const t = body.translation();
+        const mine = Math.hypot(t.x - carState.position.x, t.z - carState.position.z) < MINE_RADIUS;
+        if (mine) {
+          discoverSkill(b.skill.name);
+          useGame.getState().pushSkillToast({ name: b.skill.name, level: b.skill.level, category: b.skill.category });
+          gameAudio.chime(b.skill.level);
+        }
         const slot = popups.reduce((best, p) => (p.t < best.t ? p : best), popups[0]!);
         slot.block = i;
         slot.t = POPUP_TIME;

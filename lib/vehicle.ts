@@ -1,4 +1,5 @@
 import { gameAudio } from "@/lib/audio";
+import { canChangeEnv } from "@/lib/envSync";
 import { useGame } from "@/store/useGame";
 import { carState } from "@/lib/carState";
 import { parking } from "@/lib/input";
@@ -113,6 +114,7 @@ export function cycleUnderglow() {
 
 /** Día → atardecer → noche (tecla N o botón). De noche se encienden las luces solas. */
 export function cycleTimeOfDay() {
+  if (!canChangeEnv()) return;
   const g = useGame.getState();
   const next = ((g.timeOfDay + 1) % 3) as 0 | 1 | 2;
   g.setTimeOfDay(next);
@@ -124,6 +126,7 @@ export function cycleTimeOfDay() {
 
 /** Activa / quita la lluvia (tecla T o botón ☔). */
 export function toggleRain() {
+  if (!canChangeEnv()) return;
   const g = useGame.getState();
   g.setRaining(!g.raining);
   gameAudio.click();

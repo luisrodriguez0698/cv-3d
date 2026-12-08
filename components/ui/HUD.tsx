@@ -6,7 +6,9 @@ import { useGame } from "@/store/useGame";
 import { ZONES, zoneById } from "@/lib/world";
 import { interactableById } from "@/lib/zones";
 import Minimap from "./Minimap";
-import { ChatOverlay, MultiplayerButton, MultiplayerPanel } from "./Multiplayer";
+import { ChatOverlay, MultiplayerButton, MultiplayerPanel, PlayerList } from "./Multiplayer";
+import GameMenu, { PlayButton } from "./GameMenu";
+import RaceUI from "./RaceUI";
 import SkillToasts from "./SkillToasts";
 import SoundToggle from "./SoundToggle";
 import VehicleToggles, { EngineOffBanner, NoticeToast } from "./VehicleToggles";
@@ -18,7 +20,7 @@ import PedalMeter from "./PedalMeter";
 import StuntPopup from "./StuntPopup";
 import Intro from "./Intro";
 import TourCard, { TourButton } from "./TourCard";
-import RallyHUD, { RallyButton } from "./RallyHUD";
+import RallyHUD from "./RallyHUD";
 import PhotoMode, { PhotoButton } from "./PhotoMode";
 import { useTour } from "@/store/useTour";
 import { cv } from "@/data/cv";
@@ -252,6 +254,9 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
       <EngineOffBanner />
       <NoticeToast />
       <ChatOverlay touch={isTouch} />
+      <PlayerList touch={isTouch} />
+      <RaceUI compact={isTouch} />
+      <GameMenu />
       <MultiplayerPanel />
       {destroyed && (
         <div className="absolute inset-x-0 top-1/3 flex justify-center">
@@ -292,8 +297,8 @@ export default function HUD({ helpVisible }: { helpVisible: boolean }) {
             <SoundToggle />
             <PhotoButton className="size-9 text-base" />
             <VehicleToggles />
+            <PlayButton />
             <TourButton />
-            <RallyButton />
             <MultiplayerButton />
           </div>
           <div className="hidden sm:block">

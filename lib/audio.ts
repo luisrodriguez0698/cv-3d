@@ -41,6 +41,14 @@ function softClip(amount: number) {
   return curve;
 }
 
+/** Motor y claxon de un coche ajeno, con posición en el mundo (se oye de su lado y baja con la distancia). */
+export interface RemoteCarSound {
+  /** El contexto con el que se creó sigue vivo (si no, hay que crear otro). */
+  alive: () => boolean;
+  update: (o: { x: number; y: number; z: number; speed: number; rpm: number; horn: boolean; running: boolean }) => void;
+  dispose: () => void;
+}
+
 class GameAudio {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -52,6 +60,14 @@ class GameAudio {
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private outside: GainNode | null = null;
+  /** Volúmenes por tipo (ajustes): motor propio, efectos (fuera / dentro), ambiente (fuera / dentro), otros jugadores. */
+  private engineVol: GainNode | null = null;
+  private fxOut: GainNode | null = null;
+  private fxIn: GainNode | null = null;
+  private ambOut: GainNode | null = null;
+  private ambIn: GainNode | null = null;
+  private remoteVol: GainNode | null = null;
+  private volumes = { master: 1, engine: 1, effects: 1, ambient: 1, players: 1 };
   private cabinBass: BiquadFilterNode | null = null;
   private cabinLp: BiquadFilterNode | null = null;
   private cabinVol: GainNode | null = null;
@@ -97,7 +113,7 @@ class GameAudio {
     const ctx = new Ctx();
     this.ctx = ctx;
     this.master = ctx.createGain();
-    this.master.gain.value = this.muted ? 0 : MASTER;
+    this.master.gain.value = this.muted ? 0 : MASTER * this.volumes.master;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -10;
     comp.ratio.value = 4;
@@ -127,7 +143,20 @@ class GameAudio {
     this.outside.connect(this.cabinBass).connect(this.cabinLp).connect(this.cabinVol).connect(this.master);
     this.cabin = -1;
 
-    this.buildEngine(ctx, this.outside);
+    const bus = (to: AudioNode, v: number) => {
+      const g = ctx.createGain();
+      g.gain.value = v;
+      g.connect(to);
+      return g;
+    };
+    this.engineVol = bus(this.outside, this.volumes.engine);
+    this.fxOut = bus(this.outside, this.volumes.effects);
+    this.fxIn = bus(this.master, this.volumes.effects);
+    this.ambOut = bus(this.outside, this.volumes.ambient);
+    this.ambIn = bus(this.master, this.volumes.ambient);
+    this.remoteVol = bus(this.outside, this.volumes.players);
+
+    this.buildEngine(ctx, this.engineVol);
 
     // Derrape: ruido en banda alta.
     const scr = ctx.createBufferSource();
@@ -139,7 +168,7 @@ class GameAudio {
     band.Q.value = 7;
     this.screech = ctx.createGain();
     this.screech.gain.value = 0;
-    scr.connect(band).connect(this.screech).connect(this.outside);
+    scr.connect(band).connect(this.screech).connect(this.fxOut);
     scr.start();
 
     // Claxon: dos cuadradas (acorde típico de bocina).
@@ -156,7 +185,7 @@ class GameAudio {
       o.connect(hornFilter);
       o.start();
     }
-    hornFilter.connect(this.horn).connect(this.outside);
+    hornFilter.connect(this.horn).connect(this.fxOut);
 
     // Lluvia: ruido filtrado (siseo) + capa grave (gotas sobre el coche).
     const rainSrc = ctx.createBufferSource();
@@ -170,7 +199,7 @@ class GameAudio {
     rainLp.frequency.value = 7000;
     this.rainGain = ctx.createGain();
     this.rainGain.gain.value = 0;
-    rainSrc.connect(rainHp).connect(rainLp).connect(this.rainGain).connect(this.outside);
+    rainSrc.connect(rainHp).connect(rainLp).connect(this.rainGain).connect(this.ambOut);
     rainSrc.start();
 
     // Lluvia sobre el techo (solo desde la cabina): tamborileo grave y hueco.
@@ -184,7 +213,7 @@ class GameAudio {
     roofBp.Q.value = 0.9;
     this.roofGain = ctx.createGain();
     this.roofGain.gain.value = 0;
-    roofSrc.connect(roofBp).connect(this.roofGain).connect(this.master);
+    roofSrc.connect(roofBp).connect(this.roofGain).connect(this.ambIn);
     roofSrc.start();
 
     // Viento: silba fuera y, dentro, queda como un rumor sordo contra la carrocería.
@@ -197,7 +226,7 @@ class GameAudio {
     this.windFilter.frequency.value = 400;
     this.windGain = ctx.createGain();
     this.windGain.gain.value = 0;
-    windSrc.connect(this.windFilter).connect(this.windGain).connect(this.outside);
+    windSrc.connect(this.windFilter).connect(this.windGain).connect(this.ambOut);
     windSrc.start();
 
     this.onVis = () => {
@@ -305,6 +334,7 @@ class GameAudio {
     this.windGain = null;
     this.windFilter = null;
     this.outside = null;
+    this.engineVol = this.fxOut = this.fxIn = this.ambOut = this.ambIn = this.remoteVol = null;
     this.cabinBass = null;
     this.cabinLp = null;
     this.cabinVol = null;
@@ -318,6 +348,128 @@ class GameAudio {
     this.blipUntil = 0;
     this.prevThrottle = 0;
     this.lastImpact = 0;
+  }
+
+  /** Volúmenes de los ajustes (0..1 cada uno). */
+  setVolumes(v: { master: number; engine: number; effects: number; ambient: number; players: number }) {
+    this.volumes = { ...v };
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const to = (g: GainNode | null, x: number) => g?.gain.setTargetAtTime(x, t, 0.05);
+    to(this.master, this.muted ? 0 : MASTER * v.master);
+    to(this.engineVol, v.engine);
+    to(this.fxOut, v.effects);
+    to(this.fxIn, v.effects);
+    to(this.ambOut, v.ambient);
+    to(this.ambIn, v.ambient);
+    to(this.remoteVol, v.players);
+  }
+
+  /** Oído de los sonidos con posición: la cámara. */
+  setListener(x: number, y: number, z: number, fx: number, fy: number, fz: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const L = ctx.listener;
+    const t = ctx.currentTime;
+    if (L.positionX) {
+      L.positionX.setTargetAtTime(x, t, 0.03);
+      L.positionY.setTargetAtTime(y, t, 0.03);
+      L.positionZ.setTargetAtTime(z, t, 0.03);
+      L.forwardX.setTargetAtTime(fx, t, 0.03);
+      L.forwardY.setTargetAtTime(fy, t, 0.03);
+      L.forwardZ.setTargetAtTime(fz, t, 0.03);
+      L.upX.value = 0;
+      L.upY.value = 1;
+      L.upZ.value = 0;
+    } else {
+      L.setPosition(x, y, z);
+      L.setOrientation(fx, fy, fz, 0, 1, 0);
+    }
+  }
+
+  /** Sintetizador ligero para el coche de otro jugador (motor grave + claxon). */
+  remoteCar(): RemoteCarSound | null {
+    const ctx = this.ctx;
+    const out = this.remoteVol;
+    if (!ctx || !out) return null;
+    const panner = ctx.createPanner();
+    panner.panningModel = "equalpower";
+    panner.distanceModel = "inverse";
+    panner.refDistance = 6;
+    panner.rolloffFactor = 1.3;
+    panner.maxDistance = 300;
+    panner.connect(out);
+
+    const engine = ctx.createGain();
+    engine.gain.value = 0;
+    const harmonics = [0, 1, 0.85, 0.6, 0.5, 0.32, 0.26, 0.16, 0.12, 0.08];
+    const main = ctx.createOscillator();
+    main.setPeriodicWave(ctx.createPeriodicWave(new Float32Array(harmonics.length), Float32Array.from(harmonics)));
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.Q.value = 1.6;
+    const sub = ctx.createOscillator();
+    sub.type = "triangle";
+    const subGain = ctx.createGain();
+    subGain.gain.value = 0.35;
+    main.connect(lp).connect(engine);
+    sub.connect(subGain).connect(engine);
+    engine.connect(panner);
+
+    const horn = ctx.createGain();
+    horn.gain.value = 0;
+    const hornLp = ctx.createBiquadFilter();
+    hornLp.type = "lowpass";
+    hornLp.frequency.value = 2400;
+    const hornOsc = [330, 415].map((f) => {
+      const o = ctx.createOscillator();
+      o.type = "square";
+      o.frequency.value = f;
+      o.connect(hornLp);
+      return o;
+    });
+    hornLp.connect(horn).connect(panner);
+    const oscs = [main, sub, ...hornOsc];
+    for (const o of oscs) o.start();
+
+    let rpm = 0;
+    return {
+      alive: () => this.ctx === ctx,
+      update: (o) => {
+        const t = ctx.currentTime;
+        panner.positionX.setTargetAtTime(o.x, t, 0.05);
+        panner.positionY.setTargetAtTime(o.y + 0.8, t, 0.05);
+        panner.positionZ.setTargetAtTime(o.z, t, 0.05);
+        // Sin rpm del otro lado: se estima con la velocidad y marchas cortas.
+        let target = o.rpm;
+        if (target <= 0) {
+          const v = Math.abs(o.speed);
+          const gears = [0, 5, 10, 16, 23, 32];
+          let g = 0;
+          while (g < gears.length - 2 && v > gears[g + 1]!) g++;
+          target = 0.16 + Math.min(1, (v - gears[g]!) / (gears[g + 1]! - gears[g]!)) * 0.7;
+        }
+        if (!o.running) target = 0;
+        rpm += (target - rpm) * (target > rpm ? 0.2 : 0.06);
+        const f = 28 + rpm * 95;
+        main.frequency.setTargetAtTime(f, t, 0.05);
+        sub.frequency.setTargetAtTime(f / 2, t, 0.05);
+        lp.frequency.setTargetAtTime(260 + rpm * 1100, t, 0.05);
+        engine.gain.setTargetAtTime(o.running ? 0.22 + rpm * 0.25 : 0, t, 0.08);
+        horn.gain.setTargetAtTime(o.horn ? 0.11 : 0, t, 0.015);
+      },
+      dispose: () => {
+        for (const o of oscs) {
+          try {
+            o.stop();
+          } catch {
+            /* ya parado */
+          }
+        }
+        panner.disconnect();
+      },
+    };
   }
 
   /** Suspende o reanuda todo el audio (p. ej. mientras se ve una demo). */
@@ -334,7 +486,7 @@ class GameAudio {
     } catch {
       /* ignorar */
     }
-    if (this.ctx && this.master) this.master.gain.setTargetAtTime(m ? 0 : MASTER, this.ctx.currentTime, 0.05);
+    if (this.ctx && this.master) this.master.gain.setTargetAtTime(m ? 0 : MASTER * this.volumes.master, this.ctx.currentTime, 0.05);
     this.listeners.forEach((l) => l());
   }
 
@@ -378,7 +530,7 @@ class GameAudio {
     gain.gain.setValueAtTime(0.15, now);
     gain.gain.setValueAtTime(0.15, now + 0.85);
     gain.gain.linearRampToValueAtTime(0, now + 0.95);
-    osc.connect(filter).connect(gain).connect(this.master);
+    osc.connect(filter).connect(gain).connect(this.fxIn!);
     osc.start(now);
     chug.start(now);
     osc.stop(now + 1);
@@ -402,7 +554,7 @@ class GameAudio {
       g.gain.setValueAtTime(0.0001, t0);
       g.gain.exponentialRampToValueAtTime(0.5 + Math.random() * 0.4, t0 + 0.004);
       g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.06);
-      src.connect(bp).connect(g).connect(this.outside!);
+      src.connect(bp).connect(g).connect(this.fxOut!);
       src.start(t0);
       src.stop(t0 + 0.08);
     }
@@ -494,7 +646,7 @@ class GameAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.06, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
-    o.connect(bp).connect(g).connect(this.master);
+    o.connect(bp).connect(g).connect(this.fxIn!);
     o.start(now);
     o.stop(now + 0.03);
   }
@@ -512,7 +664,7 @@ class GameAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.9 * k, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-    thump.connect(g).connect(this.master);
+    thump.connect(g).connect(this.fxIn!);
     thump.start(now);
     thump.stop(now + 0.32);
     // Muelles: "boing" corto y grave.
@@ -524,7 +676,7 @@ class GameAudio {
     sg.gain.setValueAtTime(0.0001, now);
     sg.gain.exponentialRampToValueAtTime(0.12 * k, now + 0.03);
     sg.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-    spring.connect(sg).connect(this.master);
+    spring.connect(sg).connect(this.fxIn!);
     spring.start(now);
     spring.stop(now + 0.3);
   }
@@ -550,7 +702,7 @@ class GameAudio {
     lg.gain.setValueAtTime(0.35 * k, now);
     lg.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
     lfo.connect(lg).connect(g.gain);
-    src.connect(bp).connect(g).connect(this.outside!);
+    src.connect(bp).connect(g).connect(this.fxOut!);
     src.start(now);
     lfo.start(now);
     src.stop(now + 1.2);
@@ -575,7 +727,7 @@ class GameAudio {
     g.gain.setValueAtTime(0.0001, now);
     g.gain.exponentialRampToValueAtTime(0.55 * k, now + 0.03);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.25 + k * 0.3);
-    src.connect(bp).connect(g).connect(this.outside!);
+    src.connect(bp).connect(g).connect(this.fxOut!);
     src.start(now);
     src.stop(now + 0.7);
   }
@@ -593,7 +745,7 @@ class GameAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(shatter ? 0.7 : 0.35, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + (shatter ? 0.5 : 0.18));
-    src.connect(hp).connect(g).connect(this.master);
+    src.connect(hp).connect(g).connect(this.fxIn!);
     src.start(now);
     src.stop(now + 0.6);
     // Tintineo de los pedazos al caer.
@@ -607,7 +759,7 @@ class GameAudio {
       og.gain.setValueAtTime(0.0001, t);
       og.gain.exponentialRampToValueAtTime(0.09, t + 0.004);
       og.gain.exponentialRampToValueAtTime(0.0001, t + 0.09 + Math.random() * 0.08);
-      o.connect(og).connect(this.master);
+      o.connect(og).connect(this.fxIn!);
       o.start(t);
       o.stop(t + 0.2);
     }
@@ -630,7 +782,7 @@ class GameAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.9 * k, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.15 + k * 0.35);
-    src.connect(lp).connect(g).connect(this.master);
+    src.connect(lp).connect(g).connect(this.fxIn!);
     src.start(now);
     src.stop(now + 0.6);
 
@@ -641,7 +793,7 @@ class GameAudio {
     const tg = ctx.createGain();
     tg.gain.setValueAtTime(0.8 * k, now);
     tg.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-    thump.connect(tg).connect(this.master);
+    thump.connect(tg).connect(this.fxIn!);
     thump.start(now);
     thump.stop(now + 0.35);
 
@@ -653,7 +805,7 @@ class GameAudio {
       const mg = ctx.createGain();
       mg.gain.setValueAtTime(0.22 * k, now);
       mg.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
-      metal.connect(mg).connect(this.master);
+      metal.connect(mg).connect(this.fxIn!);
       metal.start(now);
       metal.stop(now + 0.5);
     }
@@ -674,7 +826,7 @@ class GameAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(1.2 * vol, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
-    src.connect(lp).connect(g).connect(this.outside!);
+    src.connect(lp).connect(g).connect(this.fxOut!);
     src.start(now);
     src.stop(now + 2);
 
@@ -685,7 +837,7 @@ class GameAudio {
     const bg = ctx.createGain();
     bg.gain.setValueAtTime(0.9 * vol, now);
     bg.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
-    boom.connect(bg).connect(this.outside!);
+    boom.connect(bg).connect(this.fxOut!);
     boom.start(now);
     boom.stop(now + 1.2);
   }
@@ -709,7 +861,7 @@ class GameAudio {
     g.gain.setValueAtTime(vol * 0.6, now + 0.5);
     g.gain.linearRampToValueAtTime(vol * 0.8, now + 0.9);
     g.gain.exponentialRampToValueAtTime(0.001, now + 3.4);
-    src.connect(lp).connect(g).connect(this.outside!);
+    src.connect(lp).connect(g).connect(this.fxOut!);
     src.start(now);
     src.stop(now + 3.5);
   }
@@ -729,7 +881,7 @@ class GameAudio {
       g.gain.setValueAtTime(0, t0);
       g.gain.linearRampToValueAtTime(0.22, t0 + 0.01);
       g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.5);
-      o.connect(g).connect(this.master!);
+      o.connect(g).connect(this.fxIn!);
       o.start(t0);
       o.stop(t0 + 0.55);
     });
@@ -751,7 +903,7 @@ class GameAudio {
       g.gain.exponentialRampToValueAtTime(0.09, t + 0.01);
       g.gain.setValueAtTime(0.09, t + 0.15);
       g.gain.exponentialRampToValueAtTime(0.0001, t + 0.19);
-      o.connect(g).connect(this.master);
+      o.connect(g).connect(this.fxIn!);
       o.start(t);
       o.stop(t + 0.2);
     }
@@ -776,7 +928,7 @@ class GameAudio {
     g.gain.exponentialRampToValueAtTime(peak, now + 0.08);
     g.gain.setValueAtTime(peak, now + 0.22);
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
-    src.connect(bp).connect(g).connect(this.master);
+    src.connect(bp).connect(g).connect(this.fxIn!);
     src.start(now);
     src.stop(now + 0.4);
   }
@@ -791,7 +943,7 @@ class GameAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.06, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
-    o.connect(g).connect(this.master);
+    o.connect(g).connect(this.fxIn!);
     o.start(now);
     o.stop(now + 0.04);
   }

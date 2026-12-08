@@ -65,7 +65,7 @@ export default function Wipers({ glass }: { glass: GlassRefs }) {
     const game = useGame.getState();
     const d = dirt;
     const front = glass.front[0];
-    const broken = (front?.userData.state ?? 0) >= 2;
+    const broken = !front || (front.userData.state ?? 0) >= 2;
 
     // Sin parabrisas (reventado) no hay nada que ensuciar.
     if (broken !== s.broken) {
@@ -291,7 +291,8 @@ function SideMud({ glass }: { glass: GlassRefs }) {
     for (const p of panes) {
       // ¿Reventó esta ventana? Sin cristal, sin lodo.
       const pane = glass[p.s < 0 ? "left" : "right"].find((m) => Math.abs(m.position.z - p.z) < 0.01);
-      const broken = (pane?.userData.state ?? 0) >= 2;
+      // Sin ese cristal (rompió o el vehículo no lo tiene) no hay lodo.
+      const broken = !pane || (pane.userData.state ?? 0) >= 2;
       if (broken !== p.broken) {
         p.broken = broken;
         p.g.clearRect(0, 0, p.c.width, p.c.height);

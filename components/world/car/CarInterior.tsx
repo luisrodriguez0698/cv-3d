@@ -216,7 +216,7 @@ function stretch(o: Mesh, a: Vector3, b: Vector3, r: number) {
   o.scale.set(r, len, r);
 }
 
-export default function CarInterior({ m }: { m: CarMaterials }) {
+export default function CarInterior({ m, rearSeat = true }: { m: CarMaterials; rearSeat?: boolean }) {
   const wheelSpin = useRef<Group>(null);
   const needleSpeed = useRef<Group>(null);
   const needleRpm = useRef<Group>(null);
@@ -384,12 +384,16 @@ export default function CarInterior({ m }: { m: CarMaterials }) {
           </mesh>
         </group>
       ))}
-      <mesh position={[0, 0.8, -1.15]} material={m.seat} castShadow>
-        <boxGeometry args={[1.4, 0.09, 0.42]} />
-      </mesh>
-      <mesh position={[0, 1.02, -1.4]} rotation-x={-0.12} material={m.seat} castShadow>
-        <boxGeometry args={[1.4, 0.4, 0.08]} />
-      </mesh>
+      {rearSeat && (
+        <>
+          <mesh position={[0, 0.8, -1.15]} material={m.seat} castShadow>
+            <boxGeometry args={[1.4, 0.09, 0.42]} />
+          </mesh>
+          <mesh position={[0, 1.02, -1.4]} rotation-x={-0.12} material={m.seat} castShadow>
+            <boxGeometry args={[1.4, 0.4, 0.08]} />
+          </mesh>
+        </>
+      )}
 
       {/* Volante: columna, aro, rayos y centro (gira con la dirección) */}
       <group position={WHEEL_C} rotation-x={WHEEL_TILT}>

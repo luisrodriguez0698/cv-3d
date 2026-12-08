@@ -14,13 +14,14 @@ import { AdditiveBlending, BufferAttribute, Color, CylinderGeometry, Curve, Eule
 import { glowTexture } from "@/lib/canvasTexture";
 import { envState } from "@/lib/environment";
 import { UNDERGLOW_COLORS } from "@/lib/vehicle";
-import { CABIN_Z, CarBody, DIFF_Y, GLASS_DAMAGE, WHEEL_Z, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, mudUniforms, useCarMaterials, type DentRefs, type GlassRefs, type PartName, type PartRefs, type Region } from "./CarModel";
+import { applyCarColors, CABIN_Z, CarBody, DIFF_Y, GLASS_DAMAGE, WHEEL_Z, PAINT_COLOR, PARTS, Wheel, WHEEL_RADIUS, mudUniforms, useCarMaterials, type DentRefs, type GlassRefs, type PartName, type PartRefs, type Region } from "./CarModel";
 import Wipers from "./Wipers";
 import { rumble } from "@/lib/gamepad";
 import CarInterior from "./CarInterior";
 import { emitParticles } from "../fx/Particles";
 import { explode } from "../fx/explode";
 import { externalHit } from "@/lib/fxState";
+import { remoteByHandle, resolveContact } from "@/lib/carHits";
 import { cameraControl, recenterCamera } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
 import { engineReady } from "@/lib/vehicle";
@@ -30,6 +31,7 @@ import { GEAR_FORCE, IDLE, LOW_RANGE, MAX_GEAR, clutchRpm, drivetrain, gearLabel
 import { useGame } from "@/store/useGame";
 import { useWorld } from "@/store/useWorld";
 import { useMP } from "@/lib/multiplayer";
+import { VEHICLES } from "@/lib/garage";
 import { DESERT_SPAWN, RALLY, SIERRA_SPAWN, SPAWN, ZONES, ZONE_PAD_RADIUS, isOnRoad, mudAt, spawnForZone } from "@/lib/world";
 import { heightAt, waterAt } from "@/lib/terrain";
 import { useRally } from "@/store/useRally";
@@ -41,7 +43,7 @@ type VehicleController = ReturnType<ReturnType<typeof useRapier>["world"]["creat
  * 0-100 km/h ≈ 4 s, punta ≈ 108 km/h, sube pendientes de 35°, balanceo en curva ≈ 2°,
  * 30 cm más alto que un coche normal y no vuelca sobre baches.
  */
-const TUNING = {
+const TUNING_BASE = {
   chassisMass: 150,
   /** Fuerza total del motor (4x4: 40% delante, 60% detrás). */
   engineForce: 1750,
@@ -73,6 +75,9 @@ const TUNING = {
   antiRollAngle: 260,
   antiRollDamping: 40,
 };
+
+/** Ajustes activos: los de la 4x4 clásica más los del vehículo elegido en el garaje. */
+const TUNING = { ...TUNING_BASE };
 
 /** Fuerza útil (N) en el lodo según la tracción. */
 const MUD_TRACTION = { "2H": 520, "4H": 1500, "4L": 2600 } as const;
@@ -249,6 +254,19 @@ export default function Car() {
   // Objetivos de los faros: puntos delante del coche (hijos del chasis).
   const spotTargets = useMemo(() => [new Object3D(), new Object3D()], []);
   const m = useCarMaterials();
+  const cfg = useMP((s) => s.car);
+  // Manejo y colores del vehículo elegido en el garaje.
+  useEffect(() => {
+    Object.assign(TUNING, TUNING_BASE, VEHICLES[cfg.type].tuning);
+    applyCarColors(m, cfg);
+    const c = controller.current;
+    if (c)
+      for (let i = 0; i < 4; i++) {
+        c.setWheelSuspensionStiffness(i, TUNING.suspensionStiffness);
+        c.setWheelMaxSuspensionTravel(i, TUNING.maxTravel);
+        c.setWheelFrictionSlip(i, TUNING.frictionSlip);
+      }
+  }, [cfg, m]);
   // Pintura elegida en el panel de la sala (también la ven los demás jugadores).
   useEffect(() => {
     const apply = (c: string) => m.paint.color.set(c || PAINT_COLOR);
@@ -263,6 +281,13 @@ export default function Car() {
   const parts = useMemo<PartRefs>(() => ({}), []);
   const dents = useMemo<DentRefs>(() => [], []);
   const glass = useMemo<GlassRefs>(() => ({ front: [], rear: [], left: [], right: [] }), []);
+  // Al cambiar de vehículo se monta otra carrocería: se olvidan las piezas y cristales de la anterior
+  // (en el render, antes de que la nueva registre los suyos).
+  useMemo(() => {
+    dents.length = 0;
+    for (const r of Object.keys(glass) as Region[]) glass[r].length = 0;
+    for (const k of Object.keys(parts) as PartName[]) delete parts[k];
+  }, [cfg.type]); // eslint-disable-line react-hooks/exhaustive-deps
   const damage = useRef({
     region: { front: 0, rear: 0, left: 0, right: 0 } as Record<Region, number>,
     broken: new Set<PartName>(),
@@ -498,7 +523,7 @@ export default function Car() {
     const d = damage.current;
 
     const inp = sampleInput();
-    const frozen = useGame.getState().openPanel !== null || useGame.getState().intro === "playing" || useRally.getState().stage === "countdown" || useGame.getState().photoMode;
+    const frozen = carState.frozen || useGame.getState().openPanel !== null || useGame.getState().intro === "playing" || useRally.getState().stage === "countdown" || useGame.getState().photoMode;
     const dead = carState.destroyed;
 
     const speed = c.currentVehicleSpeed();
@@ -726,7 +751,15 @@ export default function Car() {
       game.clearTeleport();
     }
 
-    // Daño de explosiones cercanas.
+    // Empujón de otro jugador que nos chocó (en su pantalla).
+    if (carState.hitPush.dvx !== 0 || carState.hitPush.dvz !== 0) {
+      const lv = b.linvel();
+      b.setLinvel({ x: lv.x + carState.hitPush.dvx, y: lv.y, z: lv.z + carState.hitPush.dvz }, true);
+      carState.hitPush = { dvx: 0, dvz: 0 };
+      d.skip = 2;
+    }
+
+    // Daño de explosiones cercanas (y de choques con otros jugadores).
     if (externalHit.amount > 0) {
       const amount = externalHit.amount;
       externalHit.amount = 0;
@@ -750,6 +783,8 @@ export default function Car() {
       if (carState.smashed) amount *= 0.35;
       if (carState.noDamage) amount = 0;
       if (performance.now() < carState.softHitUntil) amount *= 0.15;
+      // Choque con otro jugador: su daño ya lo calculó lib/carHits con las dos velocidades.
+      if (performance.now() < carState.mpHitUntil) amount = 0;
       carState.smashed = false;
       // Dirección hacia el obstáculo = opuesta al cambio de velocidad, en espacio del coche.
       const r = b.rotation();
@@ -952,10 +987,21 @@ export default function Car() {
       }
     }
 
-    // Reaparecer tras explotar, reparado.
-    if (carState.destroyed && performance.now() - d.destroyedAt > DAMAGE.respawnDelay * 1000) {
+    // Colocación pedida desde fuera (parrilla de salida de una carrera).
+    if (carState.placeRequest) {
+      const r = carState.placeRequest;
+      carState.placeRequest = null;
+      placeCar(r.position, r.yaw);
+      if (r.repair) repair();
+      recenterCamera();
+    }
+
+    // Reaparecer tras explotar, reparado (en carrera: en el último checkpoint y más rápido).
+    if (carState.destroyed && performance.now() - d.destroyedAt > (carState.respawnDelay ?? DAMAGE.respawnDelay) * 1000) {
+      const rp = carState.respawnPoint;
       const p = carState.position;
-      placeCar([p.x, groundBelow(p.x, p.y, p.z) + 1.6, p.z], carState.yaw);
+      if (rp) placeCar(rp.position, rp.yaw);
+      else placeCar([p.x, groundBelow(p.x, p.y, p.z) + 1.6, p.z], carState.yaw);
       repair();
     }
 
@@ -970,7 +1016,11 @@ export default function Car() {
 
     if (input.resetRequested) {
       input.resetRequested = false;
-      if (!carState.destroyed) {
+      if (!carState.destroyed && carState.respawnPoint) {
+        // En carrera, R lleva al último checkpoint.
+        placeCar(carState.respawnPoint.position, carState.respawnPoint.yaw);
+        recenterCamera();
+      } else if (!carState.destroyed) {
         // Se apoya sobre lo que haya debajo (terreno, puente…), no sobre la altura actual: así,
         // pulsar R varias veces seguidas no lo va subiendo cada vez más.
         const p = carState.position;
@@ -1021,7 +1071,19 @@ export default function Car() {
         onCollisionEnter={(payload) => {
           // Chocar contra algo que se mueve (árbol derribado, cajas, ladrillos, piezas) es un golpe "blando".
           // Otros jugadores: también golpe blando (chocar entre amigos no destroza el coche).
-          if (payload.other.rigidBody?.isDynamic() || payload.other.rigidBodyObject?.name === "remote-car") carState.softHitUntil = performance.now() + 300;
+          if (payload.other.rigidBody?.isDynamic()) carState.softHitUntil = performance.now() + 300;
+          // Otro jugador: rebote según la velocidad y el peso de los dos (ver lib/carHits).
+          const other = payload.other.rigidBody;
+          const id = other && payload.other.rigidBodyObject?.name === "remote-car" ? remoteByHandle.get(other.handle) : undefined;
+          if (id) {
+            carState.mpHitUntil = performance.now() + 300;
+            const r = resolveContact(id, TUNING.chassisMass);
+            const b = body.current;
+            if (r && b) {
+              const v = carState.velocity;
+              b.setLinvel({ x: v.x + r.dvx, y: b.linvel().y, z: v.z + r.dvz }, true);
+            }
+          }
         }}
       >
         {/* Carrocería. Centro de masa bajo (≈0.6 m sobre el suelo): el coche apenas se inclina en las curvas. */}
@@ -1041,8 +1103,8 @@ export default function Car() {
         <CuboidCollider args={[0.92, 0.52, 1.4]} position={[0, 1.26, CABIN_Z]} friction={0.4} restitution={0.05} density={0} />
         <group ref={chassis}>
           <group ref={bodyRef}>
-            <CarBody m={m} parts={parts} dents={dents} glass={glass} />
-            <CarInterior m={m} />
+            <CarBody key={cfg.type} m={m} parts={parts} dents={dents} glass={glass} cfg={cfg} />
+            <CarInterior m={m} rearSeat={cfg.type === "clasica" || cfg.type === "overland"} />
             <Wipers glass={glass} />
             {/* Resplandor de las calaveras (freno / luces) */}
             {[-0.8, 0.8].map((x, i) => (
@@ -1111,7 +1173,7 @@ export default function Car() {
             <meshBasicMaterial map={glowTex} color="#00e5ff" transparent opacity={0.9} blending={AdditiveBlending} depthWrite={false} toneMapped={false} />
           </mesh>
           {WHEELS.map((_, i) => (
-            <Wheel key={i} m={m} ref={(el) => void (wheelRefs.current[i] = el)} />
+            <Wheel key={i} m={m} rim={cfg.rim} ref={(el) => void (wheelRefs.current[i] = el)} />
           ))}
         </group>
       </RigidBody>

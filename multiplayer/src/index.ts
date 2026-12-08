@@ -26,6 +26,12 @@ interface Player {
   id: string;
   name: string;
   color: string;
+  /** Vehículo y personalización, codificados por el cliente (texto corto). */
+  car: string;
+  /** Tiene el chat de voz activado. */
+  voice: boolean;
+  /** Orden de llegada: el más antiguo es el anfitrión (configura e inicia las carreras). */
+  joined: number;
   lastChat: number;
 }
 
@@ -35,6 +41,8 @@ const cleanName = (s: string | null) =>
     .trim()
     .slice(0, MAX_NAME) || "Piloto";
 const cleanColor = (s: string | null) => (s && /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : "#e8573f");
+const cleanCar = (s: unknown) => (typeof s === "string" && /^[A-Za-z0-9:;,._#-]{0,160}$/.test(s) ? s : "");
+const pub = (p: Player) => ({ id: p.id, name: p.name, color: p.color, car: p.car, voice: p.voice });
 
 export class Room extends DurableObject<Env> {
   private players() {
@@ -44,6 +52,13 @@ export class Room extends DurableObject<Env> {
       if (p) out.push({ ws, p });
     }
     return out;
+  }
+
+  /** Anfitrión: el jugador que lleva más tiempo en la sala. */
+  private hostId(except?: WebSocket) {
+    let best: Player | null = null;
+    for (const { ws, p } of this.players()) if (ws !== except && (!best || p.joined < best.joined)) best = p;
+    return best?.id ?? null;
   }
 
   private broadcast(msg: string, except?: WebSocket) {
@@ -70,19 +85,28 @@ export class Room extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    const me: Player = { id: crypto.randomUUID().slice(0, 8), name: cleanName(url.searchParams.get("name")), color: cleanColor(url.searchParams.get("color")), lastChat: 0 };
+    const me: Player = {
+      id: crypto.randomUUID().slice(0, 8),
+      name: cleanName(url.searchParams.get("name")),
+      color: cleanColor(url.searchParams.get("color")),
+      car: cleanCar(url.searchParams.get("car")),
+      voice: false,
+      joined: Date.now(),
+      lastChat: 0,
+    };
     server.serializeAttachment(me);
-    const pub = (p: Player) => ({ id: p.id, name: p.name, color: p.color });
-    server.send(JSON.stringify({ t: "welcome", id: me.id, max: MAX_PLAYERS, players: others.map((o) => pub(o.p)) }));
+    server.send(JSON.stringify({ t: "welcome", id: me.id, max: MAX_PLAYERS, host: this.hostId() ?? me.id, players: others.map((o) => pub(o.p)) }));
     this.broadcast(JSON.stringify({ t: "join", player: pub(me) }), server);
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
-    if (typeof raw !== "string" || raw.length > 2000) return;
+    // Las ofertas WebRTC (voz) pesan unos KB; el resto de mensajes es corto.
+    if (typeof raw !== "string" || raw.length > 16000) return;
+    if (raw.length > 2000 && !raw.startsWith('{"t":"sig"')) return;
     const me = ws.deserializeAttachment() as Player | null;
     if (!me) return;
-    let msg: { t?: string; d?: unknown; text?: unknown; name?: unknown; color?: unknown };
+    let msg: { t?: string; d?: unknown; text?: unknown; name?: unknown; color?: unknown; car?: unknown; voice?: unknown; to?: unknown };
     try {
       msg = JSON.parse(raw);
     } catch {
@@ -109,8 +133,30 @@ export class Room extends DurableObject<Env> {
       case "profile": {
         me.name = cleanName(typeof msg.name === "string" ? msg.name : me.name);
         me.color = cleanColor(typeof msg.color === "string" ? msg.color : me.color);
+        if (msg.car !== undefined) me.car = cleanCar(msg.car);
+        if (typeof msg.voice === "boolean") me.voice = msg.voice;
         ws.serializeAttachment(me);
-        this.broadcast(JSON.stringify({ t: "profile", id: me.id, name: me.name, color: me.color }));
+        this.broadcast(JSON.stringify({ t: "profile", ...pub(me) }));
+        return;
+      }
+      // Carrera: configuración, salida, checkpoints y meta. Se reparte a todos (también al que lo manda).
+      case "r": {
+        if (typeof msg.d !== "object" || msg.d === null) return;
+        this.broadcast(JSON.stringify({ t: "r", id: me.id, host: this.hostId() === me.id, d: msg.d }));
+        return;
+      }
+      // Señalización WebRTC del chat de voz: solo al destinatario.
+      case "sig": {
+        if (typeof msg.to !== "string") return;
+        for (const { ws: other, p } of this.players()) {
+          if (p.id === msg.to) {
+            try {
+              other.send(JSON.stringify({ t: "sig", from: me.id, d: msg.d }));
+            } catch {
+              /* cerrado */
+            }
+          }
+        }
         return;
       }
       case "ping":
@@ -126,7 +172,7 @@ export class Room extends DurableObject<Env> {
     } catch {
       /* ya cerrado */
     }
-    if (me) this.broadcast(JSON.stringify({ t: "leave", id: me.id }), ws);
+    if (me) this.broadcast(JSON.stringify({ t: "leave", id: me.id, host: this.hostId(ws) }), ws);
   }
 
   async webSocketError(ws: WebSocket) {

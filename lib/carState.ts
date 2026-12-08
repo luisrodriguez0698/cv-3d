@@ -36,6 +36,10 @@ export const carState = {
   smashed: false,
   /** Hasta este instante (performance.now) los golpes cuentan como "blandos" (árboles): poco daño. */
   softHitUntil: 0,
+  /** Choque con otro jugador: el daño lo calcula lib/carHits (no la detección general). */
+  mpHitUntil: 0,
+  /** Empujón pendiente que mandó otro jugador al chocarnos (m/s a sumar a la velocidad). */
+  hitPush: { dvx: 0, dvz: 0 },
   /** Intensidad del temblor de cámara (decae sola). */
   shake: 0,
   /** Colocación directa (pruebas con ?debug). */
@@ -49,6 +53,13 @@ export const carState = {
   glassBroken: 0,
   /** Lodo bajo las ruedas (0..1): poco agarre y mucha resistencia. */
   mud: 0,
+  /** Carreras: dónde reaparecer (último checkpoint) y en cuánto tiempo tras destruirse (s). */
+  respawnPoint: null as null | { position: [number, number, number]; yaw: number },
+  respawnDelay: null as null | number,
+  /** Congelado (parrilla de salida y cuenta regresiva de una carrera en línea). */
+  frozen: false,
+  /** Colocar el coche (y repararlo) en el siguiente fotograma: parrilla de salida, etc. */
+  placeRequest: null as null | { position: [number, number, number]; yaw: number; repair?: boolean },
   /** Golpe simulado (pruebas con ?debug): dirección hacia el obstáculo en ejes del coche. */
   debugImpact: null as null | { x: number; z: number; amount: number },
   debugPlace: null as null | { position: [number, number, number]; yaw: number; roll?: number },

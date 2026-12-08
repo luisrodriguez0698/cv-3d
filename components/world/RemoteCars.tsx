@@ -3,11 +3,21 @@
 import { forwardRef, useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { CuboidCollider, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
-import { CanvasTexture, Group, Quaternion, Sprite, SpriteMaterial, SRGBColorSpace, Vector3 } from "three";
+import { AdditiveBlending, CanvasTexture, Group, MeshBasicMaterial, Object3D, PlaneGeometry, Quaternion, SpotLight, Sprite, SpriteMaterial, SRGBColorSpace, Vector3 } from "three";
+import { gameAudio, type RemoteCarSound } from "@/lib/audio";
+import { glowTexture } from "@/lib/canvasTexture";
+import { envState } from "@/lib/environment";
+import { hornPressed } from "@/lib/input";
+import { drivetrain } from "@/lib/drivetrain";
 import { carState } from "@/lib/carState";
 import { remote, sendState, useMP, type RemotePlayer } from "@/lib/multiplayer";
 import { useGame } from "@/store/useGame";
-import { CarBody, WHEEL_RADIUS, WHEEL_Z, Wheel, buildCarMaterials, type DentRefs, type GlassRefs, type PartRefs } from "./car/CarModel";
+import { raceClock, useRace } from "@/lib/race";
+import { VEHICLES, decodeCar } from "@/lib/garage";
+import { useSettings } from "@/lib/settings";
+import { remoteByHandle, remoteMotion } from "@/lib/carHits";
+import { updateVoiceSpatial } from "@/lib/voice";
+import { applyCarColors, CarBody, WHEEL_RADIUS, WHEEL_Z, Wheel, buildCarMaterials, type DentRefs, type GlassRefs, type PartRefs } from "./car/CarModel";
 
 /**
  * Coches de los demás jugadores de la sala. Se dibujan con un pequeño retraso (INTERP_DELAY) para
@@ -27,7 +37,10 @@ const WHEELS: [number, number, number][] = [
 /** Hundimiento visual de la suspensión (las ruedas remotas no tienen física). */
 const SUSP = 0.42;
 
-export const FLAG = { lights: 1, braking: 2, blinkL: 4, blinkR: 8, destroyed: 16 } as const;
+export const FLAG = { lights: 1, braking: 2, blinkL: 4, blinkR: 8, destroyed: 16, horn: 32, engine: 64 } as const;
+
+/** Dónde está cada coche ajeno y si lleva los faros encendidos (para el reparto de luces reales). */
+const lit = new Map<string, { obj: Object3D; on: boolean; dist: number }>();
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -37,18 +50,25 @@ function StateSender() {
   const acc = useRef(0);
   const idle = useRef(0);
   const last = useRef<number[]>([]);
+  const lastHorn = useRef(false);
   useFrame((_, dt) => {
     if (useMP.getState().status !== "online") return;
     acc.current += dt;
     idle.current += dt;
-    if (acc.current < 1 / SEND_HZ) return;
+    // El claxon no espera al siguiente envío (si no, un toque corto ni se oiría).
+    const hornNow = hornPressed();
+    const hornChanged = hornNow !== lastHorn.current;
+    lastHorn.current = hornNow;
+    if (acc.current < 1 / SEND_HZ && !hornChanged) return;
     acc.current = 0;
     const p = carState.position;
     const q = carState.quaternion;
     const game = useGame.getState();
     const flags =
-      (game.lightsOn ? FLAG.lights : 0) | (carState.braking ? FLAG.braking : 0) | (carState.blinkL ? FLAG.blinkL : 0) | (carState.blinkR ? FLAG.blinkR : 0) | (carState.destroyed ? FLAG.destroyed : 0);
-    const d = [r2(p.x), r2(p.y), r2(p.z), r3(q.x), r3(q.y), r3(q.z), r3(q.w), Math.round(carState.speed * 10) / 10, r2(carState.steer), flags];
+      (game.lightsOn ? FLAG.lights : 0) | (carState.braking ? FLAG.braking : 0) | (carState.blinkL ? FLAG.blinkL : 0) | (carState.blinkR ? FLAG.blinkR : 0) | (carState.destroyed ? FLAG.destroyed : 0) |
+      (hornPressed() && !carState.destroyed ? FLAG.horn : 0) |
+      (game.engineOn && !carState.destroyed ? FLAG.engine : 0);
+    const d = [r2(p.x), r2(p.y), r2(p.z), r3(q.x), r3(q.y), r3(q.z), r3(q.w), Math.round(carState.speed * 10) / 10, r2(carState.steer), flags, r2(drivetrain.rpm ?? 0), useMP.getState().ping ?? 0];
     // Parado y sin cambios: basta con un envío por segundo (ahorra mensajes del plan gratuito).
     const same = last.current.length === d.length && d.every((v, i) => v === last.current[i]);
     if (same && idle.current < 1) return;
@@ -94,13 +114,19 @@ const NameTag = forwardRef<Sprite, { name: string; color: string }>(function Nam
   return <sprite ref={ref} material={mat} position={[0, 3.3, 0]} scale={[3.6, 0.9, 1]} renderOrder={10} />;
 });
 
+const glowGeo = new PlaneGeometry(1, 1);
 const _a = new Vector3();
 const _b = new Vector3();
 const _qa = new Quaternion();
 const _qb = new Quaternion();
 
 function RemoteCar({ player }: { player: RemotePlayer }) {
-  const m = useMemo(() => buildCarMaterials(player.color, false), [player.color]);
+  const cfg = useMemo(() => decodeCar(player.car), [player.car]);
+  const m = useMemo(() => {
+    const mats = buildCarMaterials(player.color, false);
+    applyCarColors(mats, cfg);
+    return mats;
+  }, [player.color, cfg]);
   const refs = useMemo(() => ({ parts: {} as PartRefs, dents: [] as DentRefs, glass: { front: [], rear: [], left: [], right: [] } as GlassRefs }), []);
   const body = useRef<RapierRigidBody>(null);
   const visual = useRef<Group>(null);
@@ -113,6 +139,26 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
   const lastLocal = useMemo(() => new Vector3(), []);
   const pos = useMemo(() => new Vector3(0, -200, 0), []);
   const quat = useMemo(() => new Quaternion(), []);
+  const glowMats = useMemo(
+    () => ({
+      head: new MeshBasicMaterial({ map: glowTexture(), color: "#fff1d6", transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, toneMapped: false }),
+      tail: new MeshBasicMaterial({ map: glowTexture(), color: "#ff2236", transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, toneMapped: false }),
+      pool: new MeshBasicMaterial({ map: glowTexture(), color: "#fff1d6", transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, toneMapped: false }),
+    }),
+    [],
+  );
+  const sound = useRef<RemoteCarSound | null>(null);
+  useEffect(
+    () => () => {
+      sound.current?.dispose();
+      sound.current = null;
+      lit.delete(player.id);
+      remoteMotion.delete(player.id);
+      for (const [h, id] of remoteByHandle) if (id === player.id) remoteByHandle.delete(h);
+      for (const g of Object.values(glowMats)) g.dispose();
+    },
+    [player.id, glowMats],
+  );
 
   useEffect(
     () => () => {
@@ -160,10 +206,22 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     const gap = pos.distanceTo(carState.position);
     if (jump || localJump) ghost.current = true;
     else if (ghost.current && gap > 7) ghost.current = false;
+    // Carrera: fantasmas en la parrilla, los primeros segundos y, si así se eligió, toda la carrera.
+    const race = useRace.getState();
+    const raceGhost = race.stage === "countdown" || (race.stage === "running" && (race.config.ghost || raceClock.time < 5));
     const col = collider.current;
-    if (col && col.isSensor() !== ghost.current) col.setSensor(ghost.current);
+    const want = ghost.current || raceGhost;
+    if (col && col.isSensor() !== want) col.setSensor(want);
+    if (v) v.userData.ghost = want;
 
     const rb = body.current;
+    // Velocidad estimada (de los dos últimos estados) y peso: para los choques entre jugadores.
+    const span = (b.at - a.at) / 1000;
+    const mot = remoteMotion.get(player.id);
+    const vx = span > 0.02 && !jump ? (db[0]! - da[0]!) / span : (mot?.vx ?? 0);
+    const vz = span > 0.02 && !jump ? (db[2]! - da[2]!) / span : (mot?.vz ?? 0);
+    remoteMotion.set(player.id, { x: pos.x, y: pos.y, z: pos.z, vx, vz, mass: VEHICLES[cfg.type].tuning.chassisMass ?? 150 });
+    if (rb && !remoteByHandle.has(rb.handle)) remoteByHandle.set(rb.handle, player.id);
     if (rb) {
       rb.setNextKinematicTranslation(pos);
       rb.setNextKinematicRotation(quat);
@@ -172,7 +230,16 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     const far = pos.distanceTo(carState.position) > 320;
     const stale = performance.now() - b.at > 6000;
     if (v) v.visible = !far && !stale;
-    if (tag.current) tag.current.visible = !far && !stale && pos.distanceTo(carState.position) > 4;
+    if (tag.current) tag.current.visible = !far && !stale && pos.distanceTo(carState.position) > 4 && useSettings.getState().nameTags;
+    const destroyedNow = (flags & FLAG.destroyed) !== 0;
+    const lightsNow = (flags & FLAG.lights) !== 0 && !destroyedNow;
+    // Sonido: motor y claxon desde su coche (si el audio del juego está encendido).
+    if (gameAudio.started && (!sound.current || !sound.current.alive())) {
+      sound.current?.dispose();
+      sound.current = gameAudio.remoteCar();
+    }
+    sound.current?.update({ x: pos.x, y: pos.y, z: pos.z, speed, rpm: db[10] ?? 0, horn: (flags & FLAG.horn) !== 0 && !stale, running: (flags & FLAG.engine) !== 0 && !stale && !far });
+    if (v) lit.set(player.id, { obj: v, on: lightsNow && v.visible, dist: pos.distanceTo(carState.position) });
     if (!v?.visible) return;
 
     spin.current += (speed / WHEEL_RADIUS) * dt;
@@ -189,6 +256,11 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     m.blinkL.emissiveIntensity = flags & FLAG.blinkL ? 2 : 0.25;
     m.blinkR.emissiveIntensity = flags & FLAG.blinkR ? 2 : 0.25;
     m.reverse.emissiveIntensity = !destroyed && speed < -0.4 ? 3.5 : 0;
+    // Destello de faros y calaveras + mancha de luz en el suelo (más visibles de noche).
+    const night = envState.night;
+    glowMats.head.opacity = lights ? 0.55 + night * 0.4 : 0;
+    glowMats.pool.opacity = lights ? 0.08 + night * 0.32 : 0;
+    glowMats.tail.opacity = destroyed ? 0 : flags & FLAG.braking ? 0.7 : lights ? 0.3 : 0;
     void state;
   });
 
@@ -196,15 +268,78 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     <RigidBody ref={body} type="kinematicPosition" colliders={false} name="remote-car" position={[0, -200, 0]}>
       <CuboidCollider ref={collider} args={[1.0, 0.75, 2.05]} position={[0, 0.7, 0]} friction={0.4} restitution={0.15} sensor />
       <group ref={visual} visible={false}>
-        <CarBody m={m} parts={refs.parts} dents={refs.dents} glass={refs.glass} mirror={false} />
+        <CarBody key={cfg.type} m={m} parts={refs.parts} dents={refs.dents} glass={refs.glass} mirror={false} cfg={cfg} />
+        {[-0.64, 0.64].map((x) => (
+          <mesh key={x} geometry={glowGeo} material={glowMats.head} position={[x, 0.48, 2.16]} scale={1.5} renderOrder={2} />
+        ))}
+        {[-0.8, 0.8].map((x) => (
+          <mesh key={x} geometry={glowGeo} material={glowMats.tail} position={[x, 0.56, -2.1]} rotation-y={Math.PI} scale={0.7} renderOrder={2} />
+        ))}
+        <mesh geometry={glowGeo} material={glowMats.pool} position={[0, -0.55, 9]} rotation-x={-Math.PI / 2} scale={[7, 14, 1]} renderOrder={1} />
         {WHEELS.map((w, i) => (
           <group key={i} position={[w[0], w[1] - SUSP, w[2]]}>
-            <Wheel m={m} ref={(el) => void (wheels.current[i] = el)} />
+            <Wheel m={m} rim={cfg.rim} ref={(el) => void (wheels.current[i] = el)} />
           </group>
         ))}
       </group>
       <NameTag ref={tag} name={player.name} color={player.color} />
     </RigidBody>
+  );
+}
+
+const camFwd = new Vector3();
+/** El oído es la cámara: así la voz suena del lado donde está el coche de quien habla. */
+function VoiceSpatial() {
+  useFrame(({ camera }) => {
+    camera.getWorldDirection(camFwd);
+    updateVoiceSpatial({ x: camera.position.x, y: camera.position.y, z: camera.position.z, fx: camFwd.x, fy: camFwd.y, fz: camFwd.z });
+    gameAudio.setListener(camera.position.x, camera.position.y, camera.position.z, camFwd.x, camFwd.y, camFwd.z);
+  });
+  return null;
+}
+
+/**
+ * Faros reales de los demás: dos luces fijas que se reparten entre los coches ajenos más cercanos
+ * con los faros encendidos (siempre son las mismas dos luces, así no se recompilan los materiales).
+ */
+const POOL = 2;
+const _lp = new Vector3();
+const _lq = new Quaternion();
+function RemoteHeadlights() {
+  const spots = useMemo(
+    () =>
+      Array.from({ length: POOL }, () => {
+        const s = new SpotLight("#fff1d6", 0, 46, 0.55, 0.85, 1.5);
+        s.castShadow = false;
+        return s;
+      }),
+    [],
+  );
+  useFrame(() => {
+    const near = [...lit.values()].filter((c) => c.on && c.dist < 140).sort((a, b) => a.dist - b.dist);
+    spots.forEach((s, i) => {
+      const c = near[i];
+      if (!c) {
+        s.intensity = 0;
+        return;
+      }
+      c.obj.getWorldPosition(_lp);
+      c.obj.getWorldQuaternion(_lq);
+      s.position.copy(_lp).add(_a.set(0, 0.6, 2.1).applyQuaternion(_lq));
+      s.target.position.copy(_lp).add(_b.set(0, -0.9, 14).applyQuaternion(_lq));
+      s.target.updateMatrixWorld();
+      s.intensity = 150 + envState.night * 80;
+    });
+  });
+  return (
+    <>
+      {spots.map((s, i) => (
+        <group key={i}>
+          <primitive object={s} />
+          <primitive object={s.target} />
+        </group>
+      ))}
+    </>
   );
 }
 
@@ -214,6 +349,8 @@ export default function RemoteCars() {
   return (
     <>
       {online && <StateSender />}
+      {online && <VoiceSpatial />}
+      {online && <RemoteHeadlights />}
       {players.map((p) => (
         <RemoteCar key={p.id} player={p} />
       ))}
