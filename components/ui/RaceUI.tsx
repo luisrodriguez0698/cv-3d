@@ -33,6 +33,13 @@ import { RACE_STATS, VEHICLES, VEHICLE_TYPES, decodeCar } from "@/lib/garage";
 import { cameraControl } from "@/lib/cameraControl";
 import { Swatches } from "./Multiplayer";
 import CarThumb from "./CarThumb";
+import dynamic from "next/dynamic";
+
+/** Vista 3D giratoria del carrito (se carga aparte, solo al abrir el menú). */
+const CarPreview3D = dynamic(() => import("./CarPreview3D"), {
+  ssr: false,
+  loading: () => <div className="h-full w-full animate-pulse rounded-xl bg-white/60" />,
+});
 
 /**
  * Interfaz de las carreras (mundo de carreras): lobby (pista, vueltas, daños, vehículo, listo),
@@ -288,13 +295,12 @@ function MyCarPreview() {
   const color = useMP((s) => s.color);
   const name = useMP((s) => s.name);
   return (
-    <div className="flex items-center gap-3 rounded-xl bg-white p-2 ring-1 ring-ink/10">
-      <CarThumb
+    <div className="flex flex-col gap-3 rounded-xl bg-white p-2 ring-1 ring-ink/10 sm:flex-row sm:items-center">
+      <CarPreview3D
         car={car}
         color={color}
         type={myCar}
-        className="h-16 w-32 shrink-0"
-        title={VEHICLES[myCar].name}
+        className="h-44 w-full shrink-0 sm:w-64"
       />
       <div className="min-w-0 text-xs text-ink/60">
         <p className="truncate font-display text-sm font-bold text-ink">
@@ -967,7 +973,7 @@ function Results() {
           </div>
         </div>
         {newBest && (
-          <p className="mx-auto mt-2 w-fit animate-bounce rounded-full bg-[#ffd84d] px-3 py-1 text-sm font-bold">
+          <p className="mx-auto mt-2 w-fit animate-bounce rounded-full bg-[#ffd84d] px-3 py-1 text-sm font-bold" style={{ animationIterationCount: 3 }}>
             🎉 ¡Nuevo récord!
           </p>
         )}
@@ -1087,6 +1093,7 @@ function VoteScreen() {
           vehículo.
         </p>
       )}
+      <MyCarPreview />
       <CarPicker />
       <Label>Pista</Label>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useFrame } from "@react-three/fiber";
 import { CuboidCollider, CylinderCollider, HeightfieldCollider, RigidBody } from "@react-three/rapier";
 import { Text } from "@react-three/drei";
 import {
@@ -20,9 +21,11 @@ import {
   PlaneGeometry,
   SRGBColorSpace,
 } from "three";
-import { ARENA, ARENA_HALF, arenaHash, arenaHeight, arenaHeightfield, arenaPoint, arenaStatus, arenaTracks, biomeWeights, setArenaTrack, activeArenaTrack, type ArenaTrack, type ArenaTrackId, type Biome } from "@/lib/arena";
+import { ARENA, ARENA_HALF, arenaHash, arenaHeight, arenaHeightfield, arenaPoint, arenaStatus, arenaTracks, biomeWeights, STREAM, setArenaTrack, activeArenaTrack, type ArenaTrack, type ArenaTrackId, type Biome } from "@/lib/arena";
 import { FONT } from "../Props";
 import ArenaHazards from "./Hazards";
+import { WaterSplash, creekMaterial } from "../Creek";
+import { envState } from "@/lib/environment";
 
 /**
  * Mundo de carreras (ver lib/arena): terreno, caminos, vegetación, gradas, señales de curva y agua.
@@ -503,6 +506,114 @@ const waterMat = new MeshStandardMaterial({ color: "#3fb6d8", roughness: 0.15, m
 const mudWaterMat = new MeshStandardMaterial({ color: "#9a7a45", emissive: "#3a2a12", roughness: 0.08, metalness: 0.35, transparent: true, opacity: 0.88 });
 const fordGeo = new CircleGeometry(1, 40).rotateX(-Math.PI / 2);
 
+/** Color del agua de los arroyos según el mundo: [hondo, bajo]. */
+const STREAM_COLORS: Record<Biome, [string, string]> = {
+  bosque: ["#2a9fc0", "#7fd6dd"],
+  canon: ["#2f8f9c", "#8fcfbf"],
+  montana: ["#3aa6cf", "#a3e1ee"],
+  glaciar: ["#4fb2d8", "#c4eef7"],
+};
+
+/** Polilínea cada ~1.5 m para que el agua siga el cauce. */
+/** [x, z, recorrido, nivel del agua] cada ~1.5 m. */
+function denseStream(pts: [number, number, number][]) {
+  const out: [number, number, number, number][] = [];
+  let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, az, al] = pts[i - 1]!;
+    const [bx, bz, bl] = pts[i]!;
+    const len = Math.hypot(bx - ax, bz - az);
+    const k = Math.max(1, Math.ceil(len / 1.5));
+    for (let j = i === 1 ? 0 : 1; j <= k; j++) out.push([ax + ((bx - ax) * j) / k, az + ((bz - az) * j) / k, acc + (len * j) / k, al + ((bl - al) * j) / k]);
+    acc += len;
+  }
+  return out;
+}
+
+/**
+ * Arroyo de montaña que cruza la pista: agua corriendo (mismo agua que el arroyo de la isla), cauce
+ * tallado en el terreno y piedras en las orillas. El camino baja a cruzarlo y el agua frena.
+ */
+function Stream({ f, biome }: { f: ArenaTrack["fords"][number]; biome: Biome }) {
+  const pts = f.stream!;
+  const geometry = useMemo(() => {
+    const path = denseStream(pts);
+    const pos: number[] = [];
+    const flow: number[] = [];
+    const side: number[] = [];
+    const idx: number[] = [];
+    const half = STREAM.water + 0.9;
+    path.forEach(([x, z, sAcc, lv], i) => {
+      const prev = path[Math.max(0, i - 1)]!;
+      const next = path[Math.min(path.length - 1, i + 1)]!;
+      let tx = next[0] - prev[0];
+      let tz = next[1] - prev[1];
+      const l = Math.hypot(tx, tz) || 1;
+      tx /= l;
+      tz /= l;
+      for (const sd of [-1, 1]) {
+        pos.push(x - tz * half * sd, lv + 0.02, z + tx * half * sd);
+        flow.push(sAcc);
+        side.push(sd);
+      }
+      if (i > 0) {
+        const a = (i - 1) * 2;
+        idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+      }
+    });
+    const g = new BufferGeometry();
+    g.setAttribute("position", new BufferAttribute(new Float32Array(pos), 3));
+    g.setAttribute("aFlow", new BufferAttribute(new Float32Array(flow), 1));
+    g.setAttribute("aSide", new BufferAttribute(new Float32Array(side), 1));
+    g.setIndex(idx);
+    g.computeBoundingSphere();
+    return g;
+  }, [pts, f.level]);
+  const material = useMemo(() => creekMaterial(...STREAM_COLORS[biome]), [biome]);
+  useEffect(
+    () => () => {
+      geometry.dispose();
+      material.dispose();
+    },
+    [geometry, material],
+  );
+  useFrame((_, dt) => {
+    material.uniforms.uTime!.value += Math.min(dt, 0.1);
+    material.uniforms.uNight!.value = envState.night;
+  });
+  // Piedras de río en las orillas (fijas por arroyo).
+  const stones = useMemo(() => {
+    const path = denseStream(pts);
+    const out: { p: [number, number, number]; s: number; r: number }[] = [];
+    for (let i = 0; i < path.length; i += 2) {
+      const [x, z] = path[i]!;
+      const nx = path[Math.min(path.length - 1, i + 1)]!;
+      const ang = Math.atan2(nx[1] - z, nx[0] - x) + Math.PI / 2;
+      for (const sd of [-1, 1]) {
+        const h = arenaHash(x * 3.1 + sd, z * 1.7);
+        if (h < 0.35) continue;
+        const d = STREAM.water + 0.6 + h * 2.4;
+        const sx = x + Math.cos(ang) * d * sd;
+        const sz = z + Math.sin(ang) * d * sd;
+        // Nada de piedras sobre el camino.
+        if (arenaPoint(sx, sz).d < ARENA.road + 2) continue;
+        out.push({ p: [sx, arenaHeight(sx, sz) + 0.1, sz], s: 0.35 + h * 0.75, r: h * 9 });
+      }
+    }
+    return out;
+  }, [pts]);
+  return (
+    <>
+      <mesh geometry={geometry} material={material} renderOrder={1} />
+      {stones.map((st, i) => (
+        <mesh key={i} geometry={stoneGeo} material={stoneMat} position={st.p} rotation={[st.r, st.r * 1.7, 0]} scale={[st.s * 1.3, st.s * 0.65, st.s]} castShadow receiveShadow />
+      ))}
+    </>
+  );
+}
+const stoneGeo = new DodecahedronGeometry(1, 0);
+const stoneMat = new MeshStandardMaterial({ color: "#a39a8c", flatShading: true, roughness: 0.9 });
+
 // ── Componentes públicos ────────────────────────────────────────
 
 const pineMat = new MeshStandardMaterial({ color: "#2f7d46", flatShading: true, roughness: 0.9 });
@@ -526,9 +637,14 @@ export function ArenaVisuals({ trackId }: { trackId: ArenaTrackId }) {
       <Road tr={t} />
       <StartArea tr={t} />
       <CurveSigns tr={t} />
-      {t.fords.map((f, i) => (
-        <mesh key={i} geometry={fordGeo} material={f.mud ? mudWaterMat : waterMat} position={[f.position[0], f.level, f.position[1]]} scale={f.radius} />
-      ))}
+      {t.fords.map((f, i) =>
+        f.stream ? (
+          <Stream key={i} f={f} biome={t.biome} />
+        ) : (
+          <mesh key={i} geometry={fordGeo} material={f.mud ? mudWaterMat : waterMat} position={[f.position[0], f.level, f.position[1]]} scale={f.radius} />
+        ),
+      )}
+      <WaterSplash />
       <TiledInstances items={pines} geo={trunkGeo} mat={trunkMat} />
       <TiledInstances items={pines} geo={pineGeo} mat={pineMat} />
       <TiledInstances items={cacti} geo={cactusGeo} mat={cactusMat} />

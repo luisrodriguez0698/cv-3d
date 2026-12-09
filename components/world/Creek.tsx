@@ -164,35 +164,12 @@ function Stones() {
   );
 }
 
-/** Arroyo con agua animada; al vadearlo, salpica y suena. */
-export default function Creek() {
-  const geometry = useWaterGeometry();
-  const material = useMemo(
-    () =>
-      new ShaderMaterial({
-        vertexShader: vert,
-        fragmentShader: frag,
-        uniforms: {
-          uTime: { value: 0 },
-          uDeep: { value: new Color("#2a9fc0") },
-          uShallow: { value: new Color("#7fd6dd") },
-          uFoam: { value: new Color("#f2fbff") },
-          uNight: { value: 0 },
-        },
-        transparent: true,
-        depthWrite: false,
-        side: DoubleSide,
-      }),
-    [],
-  );
+/** Salpicaduras y sonido mientras el coche cruza agua (cualquier arroyo o vado: lee carState.water). */
+export function WaterSplash() {
   const splashT = useRef(0);
   const wasIn = useRef(false);
-
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.1);
-    material.uniforms.uTime!.value += dt;
-    material.uniforms.uNight!.value = envState.night;
-
     // Salpicaduras en cada rueda mientras el coche cruza el agua.
     const depth = carState.water;
     const speed = Math.abs(carState.speed);
@@ -223,11 +200,40 @@ export default function Creek() {
       }
     } else wasIn.current = false;
   });
+  return null;
+}
 
+/** Material del agua corriendo (franjas que avanzan a lo largo de `aFlow`, espuma en las orillas `aSide`). */
+export function creekMaterial(deep = "#2a9fc0", shallow = "#7fd6dd") {
+  return new ShaderMaterial({
+    vertexShader: vert,
+    fragmentShader: frag,
+    uniforms: {
+      uTime: { value: 0 },
+      uDeep: { value: new Color(deep) },
+      uShallow: { value: new Color(shallow) },
+      uFoam: { value: new Color("#f2fbff") },
+      uNight: { value: 0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: DoubleSide,
+  });
+}
+
+/** Arroyo con agua animada; al vadearlo, salpica y suena. */
+export default function Creek() {
+  const geometry = useWaterGeometry();
+  const material = useMemo(() => creekMaterial(), []);
+  useFrame((_, rawDt) => {
+    material.uniforms.uTime!.value += Math.min(rawDt, 0.1);
+    material.uniforms.uNight!.value = envState.night;
+  });
   return (
     <>
       <mesh geometry={geometry} material={material} renderOrder={1} frustumCulled={false} />
       <Stones />
+      <WaterSplash />
     </>
   );
 }

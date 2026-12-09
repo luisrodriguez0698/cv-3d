@@ -3,6 +3,7 @@ import { canChangeEnv } from "@/lib/envSync";
 import { useGame } from "@/store/useGame";
 import { carState } from "@/lib/carState";
 import { parking } from "@/lib/input";
+import { useWorldMode } from "@/lib/worldMode";
 import { MAX_GEAR, drivetrain, setGear, wheelRpm, type DriveMode } from "@/lib/drivetrain";
 
 /** Tiempo que tarda el motor en arrancar (coincide con el sonido del burro de arranque). */
@@ -41,7 +42,18 @@ export function toggleBlinker(side: -1 | 1) {
 }
 
 /** Caja automática ↔ estándar (tecla K o botón). */
+/**
+ * En las carreras todos corren igual: caja automática y 4x4 (se fija al dar la salida y no se cambia).
+ * Devuelve true (y avisa) si estamos en el mundo de carreras.
+ */
+function raceLocked() {
+  if (!useWorldMode.getState().arena) return false;
+  useGame.getState().showNotice("🏁 En carrera todos van en automática y 4x4", 1600);
+  return true;
+}
+
 export function toggleTransmission() {
+  if (raceLocked()) return;
   const g = useGame.getState();
   const next = g.transmission === "auto" ? "manual" : "auto";
   useGame.setState({ transmission: next });
@@ -54,6 +66,7 @@ export function toggleTransmission() {
  * No deja bajar si el motor se pasaría de vueltas.
  */
 export function shift(dir: 1 | -1) {
+  if (raceLocked()) return;
   const g = useGame.getState();
   if (g.transmission === "auto") {
     useGame.setState({ transmission: "manual" });
@@ -82,6 +95,7 @@ const MODE_TEXT: Record<DriveMode, string> = {
 
 /** 2H → 4H → 4L (tecla G o botón). Para meter o sacar la reductora hay que detenerse. */
 export function cycleDriveMode() {
+  if (raceLocked()) return;
   const g = useGame.getState();
   const next = MODES[(MODES.indexOf(g.driveMode) + 1) % MODES.length]!;
   if ((next === "4L" || g.driveMode === "4L") && Math.abs(carState.speed) > 2) {

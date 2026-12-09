@@ -3,10 +3,11 @@
 import { create } from "zustand";
 import { heightAt } from "@/lib/terrain";
 import { carState } from "@/lib/carState";
+import { parking } from "@/lib/input";
 import { onMPEvent, profileExtra, sendProfile, sendRace, useMP, type MPEvent } from "@/lib/multiplayer";
 import { useGame } from "@/store/useGame";
 import { applyEnv, currentEnv, envLock, randomEnv, type Env } from "@/lib/envSync";
-import { ARENA, ARENA_TRACK_IDS, arenaStatus, arenaTracks, ensureArena, setArenaTrack, type ArenaTrack, type ArenaTrackId } from "@/lib/arena";
+import { ARENA, ARENA_TRACK_IDS, arenaStatus, arenaTracks, checkpointPose, ensureArena, setArenaTrack, type ArenaTrack, type ArenaTrackId } from "@/lib/arena";
 import { VEHICLE_TYPES, type VehicleType } from "@/lib/garage";
 import { useWorldMode } from "@/lib/worldMode";
 import { cameraControl } from "@/lib/cameraControl";
@@ -311,6 +312,12 @@ export function goVote() {
 export function vote(v: Vote) {
   const s = useRace.getState();
   useRace.setState({ votes: { ...s.votes, [me()]: v } });
+  // Contrarreloj: no hay a quién esperar, se elige y arranca ya.
+  if (s.solo) {
+    const track = v === "random" ? TRACK_IDS[Math.floor(Math.random() * TRACK_IDS.length)]! : v;
+    send({ k: "start", grid: [me()], config: { ...s.config, track }, env: randomEnv(), cars: { ...s.cars, [me()]: s.myCar } });
+    return;
+  }
   send({ k: "vote", v, car: s.myCar });
 }
 
@@ -393,6 +400,9 @@ function beginLoading(grid: string[], config: RaceConfig, env: Env | undefined, 
   carState.frozen = true;
   useRace.setState({ stage: "loading", config, grid, cars: { ...s.cars, ...cars }, loaded: {}, loadStart: performance.now(), progress, next: 0, lap: 1, results: [], firstFinishAt: null, env: env ?? null, votes: {}, newBest: false, paused: false, resumeAt: null });
   raceClock.time = 0;
+  // Todos parejos: automática, 4x4 y sin freno de mano (en carrera no se pueden cambiar).
+  parking.on = false;
+  useGame.setState({ transmission: "auto", driveMode: "4H", parkingBrake: false });
   // Dejar que se pinte la pantalla de carga antes del trabajo pesado.
   setTimeout(() => {
     if (token !== loadToken || useRace.getState().stage !== "loading") return;
@@ -444,9 +454,9 @@ export function passCheckpoint() {
   const cpIndex = s.next;
   const lastCp = cpIndex === track.checkpoints.length - 1;
   const total = lapsFor(s.config);
-  const [x, z] = track.checkpoints[cpIndex]!;
-  const nextPt = track.checkpoints[(cpIndex + 1) % track.checkpoints.length]!;
-  carState.respawnPoint = { position: [x, heightAt(x, z) + 1.6, z], yaw: Math.atan2(nextPt[0] - x, nextPt[1] - z) };
+  // Reaparecer sobre el camino, mirando en el sentido de la pista.
+  const cp = checkpointPose(track, cpIndex);
+  carState.respawnPoint = { position: [cp.x, cp.y + 1.6, cp.z], yaw: cp.yaw };
   if (lastCp && s.lap >= total) {
     send({ k: "fin", t });
     useRace.setState({ next: track.checkpoints.length });

@@ -8,6 +8,7 @@ import { AdditiveBlending, CylinderGeometry, MeshBasicMaterial, MeshStandardMate
 import { carState } from "@/lib/carState";
 import { gameAudio } from "@/lib/audio";
 import { heightAt } from "@/lib/terrain";
+import { checkpointPose } from "@/lib/arena";
 import { CP_RADIUS, TRACKS, lapsFor, passCheckpoint, pauseTick, raceClock, raceTick, useRace } from "@/lib/race";
 import { useGame } from "@/store/useGame";
 import { FONT } from "./Props";
@@ -75,8 +76,9 @@ function RaceDriver() {
     const track = TRACKS[s.config.track];
     if (s.next < track.checkpoints.length) {
       raceClock.time += dt;
-      const [x, z] = track.checkpoints[s.next]!;
-      if (Math.hypot(carState.position.x - x, carState.position.z - z) < CP_RADIUS && !carState.destroyed) {
+      const cp = checkpointPose(track, s.next);
+      // (Con altura: en las pistas en 8 no cuenta pasar por el puente encima o por debajo.)
+      if (Math.hypot(carState.position.x - cp.x, carState.position.z - cp.z) < CP_RADIUS && Math.abs(carState.position.y - cp.y) < 9 && !carState.destroyed) {
         const r = passCheckpoint();
         const game = useGame.getState();
         if (r === "finish") {
@@ -112,10 +114,9 @@ function Gates() {
   const track = TRACKS[config.track];
   const gates = useMemo(
     () =>
-      track.checkpoints.map((p, i) => {
-        const prev = i === 0 ? track.start.position : track.checkpoints[i - 1]!;
-        return { x: p[0], z: p[1], y: heightAt(p[0], p[1]), yaw: Math.atan2(p[0] - prev[0], p[1] - prev[1]) };
-      }),
+      // Altura del camino (no del terreno: podía quedar calculada con el mapa anterior) y arco
+      // perpendicular a la pista (no hacia el checkpoint anterior, que lo dejaba en diagonal).
+      track.checkpoints.map((_, i) => checkpointPose(track, i)),
     [track],
   );
   if (stage !== "countdown" && stage !== "running") return null;

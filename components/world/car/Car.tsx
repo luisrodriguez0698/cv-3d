@@ -22,7 +22,7 @@ import { emitParticles } from "../fx/Particles";
 import { explode } from "../fx/explode";
 import { externalHit, tunnelState } from "@/lib/fxState";
 import { remoteByHandle, resolveContact } from "@/lib/carHits";
-import { ARENA, ARENA_HALF, arenaIceAt, arenaMudAt, arenaRoadDistance, arenaTrackDistance } from "@/lib/arena";
+import { ARENA, ARENA_HALF, arenaIceAt, arenaMudAt, arenaOutsideRails, arenaRoadDistance, arenaTrackDistance } from "@/lib/arena";
 import { setGhostLook } from "@/lib/ghostLook";
 import { cameraControl, recenterCamera } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
@@ -1155,6 +1155,8 @@ export default function Car() {
         const outside = Math.abs(p.x - ARENA.center[0]) > ARENA_HALF - 20 || Math.abs(p.z - ARENA.center[1]) > ARENA_HALF - 20;
         if (outside || far > OUT_VERY_FAR) outTimer.current += delta * 3;
         else if (far > OUT_FAR) outTimer.current += delta;
+        // Del otro lado de un barandal no se puede volver: al checkpoint en ~2 s.
+        else if (arenaOutsideRails(p.x, p.z)) outTimer.current += delta * 1.5;
         else {
           if (outTimer.current > 0 && outShown.current) game.showNotice("👍 De vuelta en la pista", 900);
           outTimer.current = 0;

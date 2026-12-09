@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { envState } from "@/lib/environment";
 import { CapsuleCollider, CuboidCollider, CylinderCollider, InstancedRigidBodies, RigidBody, useRapier, type CollisionEnterPayload, type InstancedRigidBodyProps, type RapierRigidBody } from "@react-three/rapier";
-import { AdditiveBlending, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, CylinderGeometry, DodecahedronGeometry, DoubleSide, InstancedMesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Quaternion, RepeatWrapping, SRGBColorSpace, Vector3 } from "three";
+import { AdditiveBlending, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, CylinderGeometry, DodecahedronGeometry, DoubleSide, InstancedMesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, PlaneGeometry, Quaternion, RepeatWrapping, SRGBColorSpace, Vector3 } from "three";
 import { useThree } from "@react-three/fiber";
 import { ARENA, BRIDGE, MEGA, PENDULUM_ARM, PENDULUM_PIVOT, TUNNEL as TUN, TUNNEL_INNER, WHOOPS, arenaHazards, arenaHeight, arenaTracks, iceMode, pendulumAngle, type ArenaTrack, type ArenaTrackId, type Biome, type HazardPose, type TunnelKind } from "@/lib/arena";
 import { tunnelState } from "@/lib/fxState";
@@ -912,6 +912,102 @@ function Bridge({ tr }: { tr: ArenaTrack }) {
   );
 }
 
+// ── Barandales alrededor de los obstáculos ─────────────────────
+
+const RAIL_COLORS: Record<Biome, { rail: string; post: string }> = {
+  bosque: { rail: "#9b6a3f", post: "#6b4426" },
+  canon: { rail: "#c4c9cf", post: "#d94a3a" },
+  montana: { rail: "#c4c9cf", post: "#3d4350" },
+  glaciar: { rail: "#e94b4b", post: "#f4f7fb" },
+};
+const railPostGeo = new BoxGeometry(0.28, 1.5, 0.28);
+const railPlankGeo = new BoxGeometry(0.16, 0.32, 1);
+
+/**
+ * Barandal bajo a los dos lados del camino donde hay trampas: obliga a pasar por ellas (no se puede
+ * rodear por el campo). Choque en cápsulas (sin esquinas que enganchen) y dibujo en instancias.
+ */
+function Rails({ tr, zones, biome }: { tr: ArenaTrack; zones: { from: number; to: number }[]; biome: Biome }) {
+  const n = tr.path.length;
+  const off = ARENA.road + 1.3;
+  const data = useMemo(() => {
+    const segs: { x: number; y: number; z: number; yaw: number; pitch: number; len: number; key: string }[] = [];
+    const posts: { x: number; y: number; z: number }[] = [];
+    for (const zn of zones)
+      for (const sd of [-1, 1])
+        for (let i = zn.from; i <= zn.to; i++) {
+          const a = i % n;
+          const b = (i + 1) % n;
+          const yaw = (k: number) => {
+            const p0 = tr.path[(k - 1 + n) % n]!;
+            const p1 = tr.path[(k + 1) % n]!;
+            return Math.atan2(p1[0] - p0[0], p1[1] - p0[1]);
+          };
+          const side = (k: number) => {
+            const y = yaw(k);
+            return [tr.path[k]![0] + Math.cos(y) * off * sd, tr.pathH[k]!, tr.path[k]![1] - Math.sin(y) * off * sd] as const;
+          };
+          const pa = side(a);
+          posts.push({ x: pa[0], y: pa[1], z: pa[2] });
+          if (i === zn.to) continue;
+          const pb = side(b);
+          const len = Math.hypot(pb[0] - pa[0], pb[2] - pa[2]);
+          segs.push({ x: (pa[0] + pb[0]) / 2, y: (pa[1] + pb[1]) / 2, z: (pa[2] + pb[2]) / 2, yaw: Math.atan2(pb[0] - pa[0], pb[2] - pa[2]), pitch: Math.atan2(pb[1] - pa[1], len), len, key: `${sd}-${i}` });
+        }
+    return { segs, posts };
+  }, [tr, zones, n, off]);
+  const mats = useMemo(() => {
+    const c = RAIL_COLORS[biome];
+    return { rail: new MeshStandardMaterial({ color: c.rail, roughness: 0.55, metalness: biome === "bosque" ? 0 : 0.4 }), post: new MeshStandardMaterial({ color: c.post, roughness: 0.7 }) };
+  }, [biome]);
+  useEffect(() => () => Object.values(mats).forEach((m) => m.dispose()), [mats]);
+  const postRef = useRef<InstancedMesh>(null);
+  const plankRef = useRef<InstancedMesh>(null);
+  useEffect(() => {
+    const o = new Object3D();
+    const pm = postRef.current;
+    if (pm) {
+      data.posts.forEach((p, i) => {
+        o.position.set(p.x, p.y + 0.35, p.z);
+        o.rotation.set(0, 0, 0);
+        o.scale.set(1, 1, 1);
+        o.updateMatrix();
+        pm.setMatrixAt(i, o.matrix);
+      });
+      pm.instanceMatrix.needsUpdate = true;
+      pm.computeBoundingSphere();
+    }
+    const km = plankRef.current;
+    if (km) {
+      let j = 0;
+      for (const sg of data.segs)
+        for (const h of [0.45, 0.95]) {
+          o.position.set(sg.x, sg.y + h, sg.z);
+          o.rotation.set(-sg.pitch, sg.yaw, 0, "YXZ");
+          o.scale.set(1, 1, sg.len + 0.3);
+          o.updateMatrix();
+          km.setMatrixAt(j++, o.matrix);
+        }
+      km.instanceMatrix.needsUpdate = true;
+      km.computeBoundingSphere();
+    }
+  }, [data]);
+  if (!data.posts.length) return null;
+  return (
+    <>
+      <instancedMesh ref={postRef} args={[railPostGeo, mats.post, data.posts.length]} castShadow />
+      <instancedMesh ref={plankRef} args={[railPlankGeo, mats.rail, data.segs.length * 2]} castShadow />
+      <RigidBody type="fixed" colliders={false} name="rails">
+        {data.segs.map((sg) => (
+          <group key={sg.key} position={[sg.x, sg.y, sg.z]} rotation={[0, sg.yaw, 0]}>
+            <CapsuleCollider args={[sg.len / 2, 0.45]} position={[0, 0.65, 0]} rotation={[Math.PI / 2 - sg.pitch, 0, 0]} friction={0.3} />
+          </group>
+        ))}
+      </RigidBody>
+    </>
+  );
+}
+
 export default function ArenaHazards({ trackId }: { trackId: ArenaTrackId }) {
   const biome = arenaTracks()[trackId].biome;
   const hz = useMemo(() => arenaHazards(trackId), [trackId]);
@@ -946,6 +1042,7 @@ export default function ArenaHazards({ trackId }: { trackId: ArenaTrackId }) {
       <BreakWalls list={hz.breakWalls} />
       <ArenaBarrels list={hz.barrels} />
       <IcePatches tr={arenaTracks()[trackId]} />
+      <Rails tr={arenaTracks()[trackId]} zones={hz.rails} biome={biome} />
       <Whoops list={hz.whoops} />
       <RepairZones list={hz.repairs} />
       {arenaTracks()[trackId].bridge && <Bridge tr={arenaTracks()[trackId]} />}
