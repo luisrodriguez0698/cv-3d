@@ -49,7 +49,7 @@ function ArenaMinimap({ size }: { size: number }) {
     const k = (size * 0.4) / Math.max(1, Math.hypot(maxX - minX, maxZ - minZ) / 2);
     const X = (x: number) => size / 2 + (x - cx) * k;
     const Y = (z: number) => size / 2 + (z - cz) * k;
-    const bg = track.biome === "canon" ? "#e3b37a" : track.biome === "montana" ? "#9fb3a8" : "#5f9e4a";
+    const bg = track.biome === "canon" ? "#e3b37a" : track.biome === "montana" ? "#9fb3a8" : track.biome === "glaciar" ? "#cfe6f5" : "#5f9e4a";
     let raf = 0;
     let last = 0;
     const draw = (t: number) => {

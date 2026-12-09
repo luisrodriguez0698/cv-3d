@@ -11,7 +11,9 @@ import HUD from "@/components/ui/HUD";
 import LoadingScreen from "@/components/ui/LoadingScreen";
 import Panel, { stepPanel } from "@/components/ui/Panel";
 import TouchControls from "@/components/ui/TouchControls";
-import { useMenu } from "@/components/ui/GameMenu";
+import { menuClosedAt, useMenu } from "@/components/ui/GameMenu";
+import PauseMenu from "@/components/ui/PauseMenu";
+import { pauseNav, usePause } from "@/lib/pause";
 import DemoViewer from "@/components/ui/DemoViewer";
 import MobileGate from "@/components/ui/MobileGate";
 import Tutorial, { TUTORIAL_ID, closeTutorial, useFirstTimeTutorial } from "@/components/ui/Tutorial";
@@ -30,7 +32,7 @@ import { gameAudio } from "@/lib/audio";
 import { cycleTimeOfDay, cycleUnderglow, toggleEngine, cycleDriveMode, shift, toggleBlinker, toggleHazards, toggleLights, toggleParkingBrake, cycleWipers, toggleTransmission, toggleRain } from "@/lib/vehicle";
 import { useProgress } from "@/store/useProgress";
 import { TOKENS } from "@/lib/tokens";
-import { skidDebug } from "@/lib/fxState";
+import { skidDebug, tunnelState } from "@/lib/fxState";
 import { interactableById } from "@/lib/zones";
 import { CompletionModal } from "@/components/ui/Progress";
 import { resetTourRequest } from "@/components/ui/Intro";
@@ -40,7 +42,7 @@ import { wildlifeDebug } from "@/components/world/Wildlife";
 import { drivetrain } from "@/lib/drivetrain";
 import { trafficDebug } from "@/lib/traffic";
 import { joinRoom, leaveRoom, normalizeCode, remote, useMP } from "@/lib/multiplayer";
-import { arenaHazards } from "@/lib/arena";
+import { arenaHazards, iceMode } from "@/lib/arena";
 
 // El mundo 3D solo existe en el navegador (WebGL + WASM): sin SSR.
 const Experience = dynamic(() => import("./Experience"), { ssr: false });
@@ -86,13 +88,23 @@ export default function DriveClient() {
     }
     // Herramientas de prueba: /drive?debug expone el estado en window.__cv.
     if (new URLSearchParams(window.location.search).has("debug")) {
-      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug, mp: useMP, remote, remoteMotion, race: useRace, leaveRace, raceClock, tracks: TRACKS, voice: useVoice, voicePeers, hazards: arenaHazards };
+      (window as unknown as { __cv: unknown }).__cv = { carState, useGame, useWorld, world: worldLayout, zones: zonesLayout, audio: gameAudio, terrain, progress: useProgress, tokens: TOKENS, skid: skidDebug, tour: useTour, rally: useRally, wildlife: wildlifeDebug, camera: cameraControl, drivetrain, traffic: trafficDebug, mp: useMP, remote, remoteMotion, race: useRace, leaveRace, raceClock, tracks: TRACKS, voice: useVoice, voicePeers, hazards: arenaHazards, pause: usePause, pauseNav, tunnel: tunnelState, ice: iceMode };
     }
   }, []);
 
   const onKey = useCallback((code: string) => {
     const game = useGame.getState();
     if (game.demo) return; // con una demo abierta, el teclado es de la demo
+    // Menú de pausa abierto: todas las teclas son para navegarlo.
+    if (usePause.getState().open) {
+      pauseNav.handle?.(code);
+      return;
+    }
+    // Esc / Start con el menú de juego abierto lo cierra (y no abre la pausa).
+    if (code === "Escape" && (useMenu.getState().open || performance.now() - menuClosedAt.t < 200)) {
+      useMenu.getState().hide();
+      return;
+    }
     // Enter abre el chat de la sala.
     const mp = useMP.getState();
     if (code === "Enter" && mp.status === "online" && !game.openPanel && !mp.panelOpen && !useMenu.getState().open) {
@@ -132,7 +144,14 @@ export default function DriveClient() {
       if (code === "KeyE" || code === "Escape" || code === "Enter") closeTutorial();
       return;
     }
-    if (code === "Escape") game.setOpenPanel(null);
+    if (code === "Escape") {
+      // Esc / Start sin nada abierto: menú de pausa.
+      if (!game.openPanel && game.phase === "playing" && game.intro !== "playing") {
+        usePause.getState().show();
+        return;
+      }
+      game.setOpenPanel(null);
+    }
     // Con el panel abierto, las flechas o A/D pasan al anterior / siguiente.
     if (game.openPanel) {
       if (code === "ArrowRight" || code === "KeyD") stepPanel(1);
@@ -187,6 +206,7 @@ export default function DriveClient() {
       <HUD />
       <TouchControls />
       <Panel />
+      <PauseMenu />
       <DemoViewer />
       <CompletionModal />
       <MobileGate />

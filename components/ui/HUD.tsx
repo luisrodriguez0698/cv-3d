@@ -354,7 +354,7 @@ export default function HUD() {
       {upsideDown && !destroyed && (
         <div className="absolute inset-x-0 top-1/3 flex justify-center">
           <p className="rounded-2xl bg-ink/85 px-5 py-3 font-display text-lg font-bold text-cream shadow-xl motion-safe:animate-pulse">
-            ¿Volcaste? {isTouch ? "Toca" : "Pulsa"} <span className="kbd">R</span> para enderezar
+            ¿Volcaste? Gira a los lados para levantarte o {isTouch ? "toca" : "pulsa"} <span className="kbd">R</span>
           </p>
         </div>
       )}

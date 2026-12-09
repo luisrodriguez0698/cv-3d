@@ -1,5 +1,6 @@
 "use client";
 
+import { setGhostLook } from "@/lib/ghostLook";
 import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { CuboidCollider, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
@@ -344,8 +345,6 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     const want = ghost.current || raceGhost || now < kick.ghostUntil || kick.hitGhost;
     if (col && col.isSensor() !== want) col.setSensor(want);
     if (v) v.userData.ghost = want;
-    // Parpadea mientras está protegido tras reaparecer.
-    const blinkOff = (flags & SPAWN_BIT) !== 0 && Math.floor(now / 120) % 2 === 1;
 
     const rb = body.current;
     // Velocidad, rumbo y peso: para los choques entre jugadores (lib/carHits).
@@ -360,7 +359,10 @@ function RemoteCar({ player }: { player: RemotePlayer }) {
     // Lejos (o sin datos recientes) no se dibuja.
     const far = pos.distanceTo(carState.position) > 320;
     const stale = now - b.at > 6000;
-    if (v) v.visible = !far && !stale && !blinkOff;
+    if (v) {
+      v.visible = !far && !stale;
+      setGhostLook(v, (flags & SPAWN_BIT) !== 0 ? 0.4 + 0.12 * Math.sin(now / 110) : null);
+    }
     if (tag.current) tag.current.visible = !far && !stale && pos.distanceTo(carState.position) > 4 && useSettings.getState().nameTags;
     const destroyedNow = (flags & FLAG.destroyed) !== 0;
     const lightsNow = (flags & FLAG.lights) !== 0 && !destroyedNow;

@@ -15,9 +15,14 @@ export interface DriveInput {
   trick: boolean;
   /** Se pone a true un frame cuando se pide reiniciar el coche (R). */
   resetRequested: boolean;
+  /** En el aire: inclinar (+1 = morro abajo). Teclado: W/S; control: stick izquierdo vertical. */
+  pitch: number;
 }
 
-export const input: DriveInput = { throttle: 0, steer: 0, handbrake: false, trick: false, resetRequested: false };
+export const input: DriveInput = { throttle: 0, steer: 0, handbrake: false, trick: false, resetRequested: false, pitch: 0 };
+
+/** Con el menú de pausa abierto no se conduce (todo a cero). */
+export const inputBlock = { on: false };
 
 /** Freno de mano de palanca: Espacio lo pone y lo quita (no hay que mantenerlo). */
 export const parking = { on: false };
@@ -53,11 +58,20 @@ const ramp = { gas: 0, brake: 0, last: 0 };
 
 /** Combina teclado y táctil en `input`. Se llama una vez por paso de física. */
 export function sampleInput(): DriveInput {
+  if (inputBlock.on) {
+    input.throttle = 0;
+    input.steer = 0;
+    input.pitch = 0;
+    input.trick = false;
+    input.handbrake = parking.on;
+    return input;
+  }
   if (autopilot.active) {
     input.throttle = autopilot.throttle;
     input.steer = autopilot.steer;
     input.handbrake = autopilot.handbrake;
     input.trick = autopilot.handbrake;
+    input.pitch = 0;
     return input;
   }
   const now = performance.now();
@@ -72,5 +86,6 @@ export function sampleInput(): DriveInput {
   input.steer = touch.active ? touch.steer : kSteer !== 0 ? kSteer : pad.steer;
   input.handbrake = parking.on || touch.handbrake;
   input.trick = keys.has("Space") || touch.handbrake || pad.trick;
+  input.pitch = touch.active ? touch.throttle : kThrottle !== 0 ? kThrottle : pad.pitch;
   return input;
 }

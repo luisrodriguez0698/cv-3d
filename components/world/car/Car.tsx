@@ -20,9 +20,10 @@ import { rumble } from "@/lib/gamepad";
 import CarInterior from "./CarInterior";
 import { emitParticles } from "../fx/Particles";
 import { explode } from "../fx/explode";
-import { externalHit } from "@/lib/fxState";
+import { externalHit, tunnelState } from "@/lib/fxState";
 import { remoteByHandle, resolveContact } from "@/lib/carHits";
-import { ARENA, arenaMudAt, arenaRoadDistance } from "@/lib/arena";
+import { ARENA, ARENA_HALF, arenaIceAt, arenaMudAt, arenaRoadDistance, arenaTrackDistance } from "@/lib/arena";
+import { setGhostLook } from "@/lib/ghostLook";
 import { cameraControl, recenterCamera } from "@/lib/cameraControl";
 import { gameAudio } from "@/lib/audio";
 import { engineReady } from "@/lib/vehicle";
@@ -115,6 +116,24 @@ const WHEELS: [number, number, number][] = [
 const ENGINE_LOCAL = new Vector3(0, 0.75, 1.3);
 /** Tras este tiempo volcado y parado, el coche se endereza solo. */
 const AUTO_FLIP_DELAY = 3.5;
+/** Hielo: cuánto agarre se pierde (de frente: acelerar y frenar; de lado: curvas). */
+const ICE_GRIP_LOSS = 0.72;
+const ICE_SIDE_LOSS = 0.6;
+const ICE_TRACTION_LOSS = 0.5;
+const ICE_BRAKE_LOSS = 0.88;
+/**
+ * Control en el aire al estilo GTA (rad/s): A/D ladean y W/S (o el stick) inclinan. Solo cuenta lo
+ * que se pulsa ya en el aire: si vienes acelerando desde la rampa, el coche no se clava de morro.
+ */
+const AIR_ROLL_RATE = 2.6;
+const AIR_PITCH_RATE = 2.2;
+/** Volcado y parado: A/D lo hacen rodar para levantarse (par en N·m, el chasis pesa 150 kg). */
+const SELF_RIGHT_TORQUE = 5200;
+/** Fuera de la pista (mundo de carreras): a esta distancia del camino empieza la cuenta para reaparecer. */
+const OUT_FAR = 45;
+const OUT_SECONDS = 3;
+/** Tan lejos (o fuera del mapa) se reaparece casi de inmediato. */
+const OUT_VERY_FAR = 110;
 const CHARRED = new Color("#2a2326");
 
 /**
@@ -241,6 +260,10 @@ export default function Car() {
   const steer = useRef(0);
   const upsideTimer = useRef(0);
   const airTime = useRef(0);
+  /** En el aire, cada eje cuenta solo después de soltarlo una vez (ver AIR_ROLL_RATE). */
+  const airArm = useRef({ steer: false, pitch: false });
+  const outTimer = useRef(0);
+  const outShown = useRef(0);
   const hudTick = useRef(0);
   /** Aviso de "quita el freno de mano" si se acelera con él puesto. */
   const parkHint = useRef({ t: 0, shown: false });
@@ -605,8 +628,11 @@ export default function Car() {
       const t = b.translation();
       // Isla: pozas de lodo. Mundo de carreras: charcos de lodo / arena suelta / nieve de la pista.
       carState.mud = carState.grounded ? (useWorldMode.getState().arena ? arenaMudAt(t.x, t.z) : mudAt(t.x, t.z)) : 0;
+      // Hielo (mundo de carreras): las llantas casi no agarran, ni de frente ni de lado.
+      carState.ice = carState.grounded && useWorldMode.getState().arena ? arenaIceAt(t.x, t.z) : 0;
     }
     const mud = carState.mud;
+    const ice = carState.ice;
     // En el lodo las llantas patinan: la fuerza útil depende de la tracción (en 2H no alcanza
     // para vencer el barro; en 4H se sale despacio y en 4L con soltura). El motor se revoluciona.
     if (mud > 0.02 && engine !== 0) {
@@ -616,6 +642,15 @@ export default function Car() {
         engine = Math.sign(engine) * lim;
         dtn.rpm = Math.max(dtn.rpm, Math.min(1, 0.45 + 0.45 * Math.abs(throttle)));
       }
+    }
+    // Hielo: las llantas patinan al acelerar (el motor se revoluciona) y los frenos casi no detienen.
+    // (El agarre lateral y de frente baja más abajo; el freno de Rapier no depende de él, por eso aquí.)
+    if (ice > 0.02 && !frozen) {
+      if (engine !== 0) {
+        engine *= 1 - ice * ICE_TRACTION_LOSS;
+        dtn.rpm = Math.max(dtn.rpm, Math.min(1, 0.35 + 0.5 * Math.abs(throttle) * ice));
+      }
+      brake *= 1 - ice * ICE_BRAKE_LOSS;
     }
     // Reparto de tracción: 2H solo atrás; 4H/4L a las cuatro (40/60).
     const split = mode === "2H" ? { front: 0, rear: 0.5 } : { front: 0.2, rear: 0.3 };
@@ -635,9 +670,9 @@ export default function Car() {
       c.setWheelSteering(i, rear ? 0 : steer.current);
       c.setWheelBrake(i, rear && hb ? Math.max(brake, TUNING.handbrakeForce) : brake);
       const wet = 1 - envState.rain * 0.28;
-      const grip = 1 - mud * (mode === "4L" ? 0.6 : 0.72);
+      const grip = (1 - mud * (mode === "4L" ? 0.6 : 0.72)) * (1 - ice * ICE_GRIP_LOSS);
       c.setWheelFrictionSlip(i, (rear && sliding ? TUNING.driftFrictionSlip : TUNING.frictionSlip) * wet * grip);
-      c.setWheelSideFrictionStiffness(i, rear && sliding ? TUNING.driftSideStiffness : 1);
+      c.setWheelSideFrictionStiffness(i, (rear && sliding ? TUNING.driftSideStiffness : 1) * (1 - ice * ICE_SIDE_LOSS));
       if (c.wheelIsInContact(i)) grounded++;
     }
 
@@ -704,9 +739,17 @@ export default function Car() {
       }
     } else if (!frozen && !dead) {
       // Control en el aire (arcade): se fija una velocidad angular objetivo por eje local.
-      // A/D solo corrige suave; con Espacio (freno de mano / botón derrape) se hacen acrobacias:
-      // Espacio + A/D = giro, Espacio + W/S = mortal. Se activa tras un instante en el aire
-      // para que los baches no hagan girar el coche.
+      // Sin Espacio, al estilo GTA: A/D ladean (y giran un poco) y W/S inclinan el morro.
+      // Con Espacio (freno de mano / botón derrape) se hacen acrobacias: Espacio + A/D = giro,
+      // Espacio + W/S = mortal. Se activa tras un instante en el aire para que los baches no hagan
+      // girar el coche. Volcado en el suelo también entra aquí: así A/D sirven para levantarse.
+      const arm = airArm.current;
+      if (airTime.current === 0) {
+        arm.steer = Math.abs(inp.steer) < 0.05;
+        arm.pitch = Math.abs(inp.pitch) < 0.05;
+      }
+      if (Math.abs(inp.steer) < 0.05) arm.steer = true;
+      if (Math.abs(inp.pitch) < 0.05) arm.pitch = true;
       airTime.current += dt;
       if (airTime.current > 0.18) {
         const av = b.angvel();
@@ -720,8 +763,24 @@ export default function Car() {
           const imp = inertia * (input * rate - cur) * gain;
           b.applyTorqueImpulse({ x: _axis.x * imp, y: _axis.y * imp, z: _axis.z * imp }, true);
         };
-        axis(0, 1, 0, 200, inp.steer, trick ? TUNING.airSpinRate : 1.2);
-        if (trick) axis(1, 0, 0, 180, inp.throttle, TUNING.airFlipRate);
+        if (trick) {
+          axis(0, 1, 0, 200, inp.steer, TUNING.airSpinRate);
+          axis(1, 0, 0, 180, inp.throttle, TUNING.airFlipRate);
+        } else {
+          const steerIn = arm.steer ? inp.steer : 0;
+          const pitchIn = arm.pitch ? inp.pitch : 0;
+          axis(0, 1, 0, 200, inp.steer, 1.2);
+          axis(0, 0, 1, 170, -steerIn, AIR_ROLL_RATE);
+          axis(1, 0, 0, 180, pitchIn, AIR_PITCH_RATE);
+          // Volcado y casi quieto (apoyado en el techo o de lado): un empujón de rodar más fuerte,
+          // porque el suelo frena el giro. Con A/D el coche se da la vuelta solo.
+          _up.set(0, 1, 0).applyQuaternion(_q);
+          if (_up.y < 0.6 && Math.abs(speed) < 4 && Math.abs(steerIn) > 0.1) {
+            _fwd.set(0, 0, 1).applyQuaternion(_q);
+            const k = -steerIn * SELF_RIGHT_TORQUE * dt;
+            b.applyTorqueImpulse({ x: _fwd.x * k, y: _fwd.y * k, z: _fwd.z * k }, true);
+          }
+        }
       }
     }
     if (grounded >= 2) airTime.current = 0;
@@ -819,6 +878,7 @@ export default function Car() {
       if (performance.now() < carState.softHitUntil) amount *= 0.15;
       // Choque con otro jugador: su daño ya lo calculó lib/carHits con las dos velocidades.
       if (performance.now() < carState.mpHitUntil) amount = 0;
+      if (performance.now() < carState.freeHitUntil) amount = 0;
       carState.smashed = false;
       // Dirección hacia el obstáculo = opuesta al cambio de velocidad, en espacio del coche.
       const r = b.rotation();
@@ -858,7 +918,7 @@ export default function Car() {
     // (Valores moderados: muy altos, el tonemapping final las "quema" a blanco en vez de rojo.)
     m.taillight.emissiveIntensity = carState.destroyed ? 0.2 : carState.braking ? 2.6 : lightsOn ? 1.5 : 0.6;
     // Faros: algo más intensos de noche (el ojo se adapta a la oscuridad).
-    for (const s of spots.current) if (s) s.intensity = lightsOn ? 110 + envState.night * 60 : 0;
+    for (const s of spots.current) if (s) s.intensity = lightsOn ? 110 + Math.max(envState.night, tunnelState.dark) * 70 : 0;
     // Reflejo rojo de las luces traseras en el suelo.
     // Desde la cabina se apaga: su brillo se reflejaba en el parabrisas como dos puntos rojos.
     const tail = carState.destroyed || cameraControl.mode === "cockpit" ? 0 : carState.braking ? 5 : lightsOn ? 2 : 0;
@@ -1049,10 +1109,12 @@ export default function Car() {
       repair();
     }
 
-    // Parpadeo mientras dura la protección al reaparecer (desde la cabina no, marearía).
-    if (bodyRef.current) {
+    // Protección al reaparecer: el coche se ve completo pero semitransparente, latiendo suave
+    // (desde la cabina no: taparía la vista).
+    if (chassis.current) {
       const left = carState.spawnGhostUntil - performance.now();
-      bodyRef.current.visible = left <= 0 || cameraControl.mode === "cockpit" || Math.floor(left / 120) % 2 === 0;
+      const ghost = left > 0 && cameraControl.mode !== "cockpit";
+      setGhostLook(chassis.current, ghost ? 0.4 + 0.12 * Math.sin(performance.now() / 110) : null);
     }
 
     // ¿Volcado? Mostrar aviso tras un momento y permitir R.
@@ -1085,6 +1147,34 @@ export default function Car() {
         if (rp) placeCar(rp.position, rp.yaw);
         else placeCar([p.x, heightAt(p.x, p.z) + 1.6, p.z], carState.yaw);
       }
+      // Muy lejos de la pista (un martillazo, un salto sin control…): unos segundos para volver
+      // y si no, al último checkpoint. Fuera del mapa o lejísimos, casi de inmediato.
+      const rp = carState.respawnPoint;
+      if (rp && !carState.destroyed && !carState.frozen) {
+        const far = arenaTrackDistance(p.x, p.z);
+        const outside = Math.abs(p.x - ARENA.center[0]) > ARENA_HALF - 20 || Math.abs(p.z - ARENA.center[1]) > ARENA_HALF - 20;
+        if (outside || far > OUT_VERY_FAR) outTimer.current += delta * 3;
+        else if (far > OUT_FAR) outTimer.current += delta;
+        else {
+          if (outTimer.current > 0 && outShown.current) game.showNotice("👍 De vuelta en la pista", 900);
+          outTimer.current = 0;
+          outShown.current = 0;
+        }
+        if (outTimer.current > 0) {
+          const left = Math.ceil(OUT_SECONDS - outTimer.current);
+          if (left > 0 && left !== outShown.current) {
+            outShown.current = left;
+            game.showNotice(`⚠️ Fuera de la pista: vuelve o reapareces en ${left}…`, 1100);
+          }
+        }
+        if (outTimer.current >= OUT_SECONDS) {
+          outTimer.current = 0;
+          outShown.current = 0;
+          placeCar(rp.position, rp.yaw);
+          recenterCamera();
+          game.showNotice("📍 De vuelta en el último checkpoint", 1800);
+        }
+      } else outTimer.current = 0;
     } else if (carState.position.y < -6) {
       placeCar(SPAWN.position, SPAWN.yaw);
       repair();
@@ -1129,7 +1219,11 @@ export default function Car() {
         onCollisionEnter={(payload) => {
           // Chocar contra algo que se mueve (árbol derribado, cajas, ladrillos, piezas) es un golpe "blando".
           // Otros jugadores: también golpe blando (chocar entre amigos no destroza el coche).
-          if (payload.other.rigidBody?.isDynamic()) carState.softHitUntil = performance.now() + 300;
+          if (payload.other.rigidBody?.isDynamic()) {
+            carState.softHitUntil = performance.now() + 300;
+            // Objetos muy livianos (los cubos de los muros que se rompen): no dañan nada.
+            if (payload.other.rigidBody.mass() < 2) carState.freeHitUntil = performance.now() + 300;
+          }
           // Otro jugador: rebote según la velocidad y el peso de los dos (ver lib/carHits).
           const other = payload.other.rigidBody;
           const id = other && payload.other.rigidBodyObject?.name === "remote-car" ? remoteByHandle.get(other.handle) : undefined;

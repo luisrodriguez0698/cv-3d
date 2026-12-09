@@ -24,8 +24,13 @@ export const useMenu = create<{ open: boolean; tab: Tab; show: (tab?: Tab) => vo
   open: false,
   tab: "solo",
   show: (tab) => set({ open: true, tab: tab ?? defaultTab() }),
-  hide: () => set({ open: false }),
+  hide: () => {
+    menuClosedAt.t = performance.now();
+    set({ open: false });
+  },
 }));
+/** Cuándo se cerró el menú (para que el mismo Esc no abra además el menú de pausa). */
+export const menuClosedAt = { t: 0 };
 
 /** Si el anfitrión te jala a una carrera con el menú abierto, el menú se cierra para ver la sala. */
 if (typeof window !== "undefined") {

@@ -31,8 +31,8 @@ import ArenaHazards from "./Hazards";
  */
 
 /** Llanura lejana del horizonte, del color de cada mundo. */
-const HORIZON: Record<Biome, string> = { bosque: "#5f8f4a", canon: "#c98a52", montana: "#9a958f" };
-const ROAD_COLOR: Record<Biome, string> = { bosque: "#8a6845", canon: "#c98a52", montana: "#3b3a44" };
+const HORIZON: Record<Biome, string> = { bosque: "#5f8f4a", canon: "#c98a52", montana: "#9a958f", glaciar: "#cfe0ee" };
+const ROAD_COLOR: Record<Biome, string> = { bosque: "#8a6845", canon: "#c98a52", montana: "#3b3a44", glaciar: "#7f9db8" };
 
 // ── Vegetación (posiciones deterministas, fuera del camino) ─────────
 
@@ -64,7 +64,7 @@ function plants(r: Region): Plant[] {
       const rnd = arenaHash(lx * 0.37, lz * 0.73);
       const w = biomeWeights(lx, lz);
       // Descarte barato antes de calcular la altura (la mayoría de los puntos no llevan nada).
-      if (!(w.bosque > 0.6 && rnd < 0.5) && !(w.canon > 0.6 && rnd < 0.13) && !(w.montana > 0.6 && rnd < 0.24)) continue;
+      if (!(w.bosque > 0.6 && rnd < 0.5) && !(w.canon > 0.6 && rnd < 0.13) && !(w.montana > 0.6 && rnd < 0.24) && !(w.glaciar > 0.6 && rnd < 0.16)) continue;
       const pt = arenaPoint(x, z);
       if (pt.d < ARENA.road + 13) continue;
       const y = pt.h;
@@ -74,6 +74,8 @@ function plants(r: Region): Plant[] {
       else if (w.canon > 0.6 && rnd < 0.13) kind = "roca";
       else if (w.montana > 0.6 && rnd < 0.14) kind = y > 26 ? "nevada" : "roca";
       else if (w.montana > 0.6 && rnd < 0.24 && y < 24) kind = "pino";
+      else if (w.glaciar > 0.6 && rnd < 0.09) kind = "nevada";
+      else if (w.glaciar > 0.6 && rnd < 0.16) kind = "roca";
       if (!kind) continue;
       out.push({ x, z, y, s: 0.8 + arenaHash(x, z) * 0.7, kind });
     }
@@ -176,6 +178,8 @@ function groundGeometry(region: Region, cells: number, hole?: Region) {
   const rock = new Color("#8d8a93");
   const snow = new Color("#f3f6fb");
   const dirt = new Color("#9b7550");
+  const iceBlue = new Color("#a9d3ee");
+  const packedSnow = new Color("#b9cad9");
   const c = new Color();
   for (let i = 0; i < pos.count; i++) {
     const lx = pos.getX(i);
@@ -191,9 +195,11 @@ function groundGeometry(region: Region, cells: number, hole?: Region) {
     c.add(sand.clone().lerp(sandDark, r * 0.8 + Math.max(0, h - 10) / 30).multiplyScalar(wgt.canon));
     const mont = rock.clone().lerp(snow, Math.min(1, Math.max(0, (h - 24) / 8)));
     c.add(mont.multiplyScalar(wgt.montana));
+    // Glaciar: nieve con vetas de hielo azul.
+    if (wgt.glaciar > 0) c.add(snow.clone().lerp(iceBlue, Math.max(0, r - 0.45) * 1.4).multiplyScalar(wgt.glaciar));
     // Arcén y bermas: tierra pisada junto al camino.
     const dd = pt.d;
-    if (dd < ARENA.road + 9) c.lerp(dirt, 0.55 * (1 - Math.max(0, dd - ARENA.road) / 9));
+    if (dd < ARENA.road + 9) c.lerp(wgt.glaciar > 0.5 ? packedSnow : dirt, 0.55 * (1 - Math.max(0, dd - ARENA.road) / 9));
     colors[i * 3] = c.r;
     colors[i * 3 + 1] = c.g;
     colors[i * 3 + 2] = c.b;

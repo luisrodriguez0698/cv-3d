@@ -1,5 +1,6 @@
 "use client";
 
+import { usePause } from "@/lib/pause";
 import { useEffect, useState } from "react";
 import { useMP } from "@/lib/multiplayer";
 import {
@@ -370,7 +371,7 @@ function Lobby() {
         }
       >
         <Label>Pista</Label>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
           {TRACK_IDS.map((id) => (
             <TrackCard
               key={id}
@@ -412,6 +413,21 @@ function Lobby() {
           </div>
         </div>
         <p className="mt-1 text-xs text-ink/60">{DAMAGE[config.damage].desc}</p>
+        <Label>Piso</Label>
+        <Seg
+          options={[
+            ["normal", "🛣️ Normal"],
+            ["ice", "🧊 Pista congelada"],
+          ]}
+          value={config.ice ? "ice" : "normal"}
+          onPick={(v) => setConfig({ ice: v === "ice" })}
+          disabled={!host}
+        />
+        <p className="mt-1 text-xs text-ink/60">
+          {config.ice
+            ? "Todo el piso es hielo: frena antes de las curvas y ojo con los derrapes."
+            : "Agarre normal (algunas pistas igual tienen tramos de hielo)."}
+        </p>
         {!solo && (
           <>
             <Label>Choques entre jugadores</Label>
@@ -573,7 +589,9 @@ function LoadingScreen() {
   const bg =
     t.biome === "canon"
       ? "from-[#c9824a] to-[#6b3a22]"
-      : t.biome === "montana"
+      : t.biome === "glaciar"
+        ? "from-[#bfe3f7] to-[#3a6b8f]"
+        : t.biome === "montana"
         ? "from-[#7d8aa0] to-[#2d3140]"
         : "from-[#4f9a43] to-[#1f3d24]";
   return (
@@ -817,7 +835,7 @@ function RaceHUD({ compact }: { compact: boolean }) {
     firstFinishAt !== null && !finished && !solo
       ? Math.max(0, Math.ceil(40 - (performance.now() - firstFinishAt) / 1000))
       : null;
-  const canPause = isHost() && !finished;
+  const canPause = !finished;
   return (
     <div
       className={`pointer-events-none absolute left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5 ${compact ? "top-12" : "top-20"}`}
@@ -870,12 +888,12 @@ function RaceHUD({ compact }: { compact: boolean }) {
           <button
             type="button"
             onClick={(e) => {
-              togglePause();
+              usePause.getState().show();
               e.currentTarget.blur();
             }}
             className="pointer-events-auto rounded-xl bg-white/15 px-2.5 py-1.5 text-lg leading-none hover:bg-white/25"
-            aria-label={solo ? "Pausar" : "Pausar la carrera para todos"}
-            title={solo ? "Pausar" : "Pausar la carrera para todos"}
+            aria-label="Menú de pausa (Esc / Start)"
+            title="Menú de pausa (Esc / Start)"
           >
             ⏸️
           </button>
@@ -1111,6 +1129,8 @@ function VoteScreen() {
 export default function RaceUI({ compact = false }: { compact?: boolean }) {
   const stage = useRace((s) => s.stage);
   const paused = useRace((s) => s.paused);
+  const resumeAt = useRace((s) => s.resumeAt);
+  const menuOpen = usePause((s) => s.open);
   if (stage === "lobby") return <Lobby />;
   if (stage === "loading") return <LoadingScreen />;
   if (stage === "countdown") return <RaceHUD compact={compact} />;
@@ -1119,7 +1139,7 @@ export default function RaceUI({ compact = false }: { compact?: boolean }) {
     return (
       <>
         <RaceHUD compact={compact} />
-        {paused && <PauseOverlay />}
+        {paused && (!menuOpen || resumeAt !== null) && <PauseOverlay />}
       </>
     );
   if (stage === "results") return <Results />;

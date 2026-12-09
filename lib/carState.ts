@@ -38,6 +38,8 @@ export const carState = {
   softHitUntil: 0,
   /** Choque con otro jugador: el daño lo calcula lib/carHits (no la detección general). */
   mpHitUntil: 0,
+  /** Hasta cuándo (performance.now) un choque no hace daño: tocó algo muy liviano (cubos del muro). */
+  freeHitUntil: 0,
   /** Empujón pendiente que mandó otro jugador al chocarnos (m/s a sumar a la velocidad y rad/s de giro). */
   hitPush: { dvx: 0, dvz: 0, dw: 0 },
   /** Reparar ahí mismo en el siguiente fotograma (botón Reparar / tecla Y). */
@@ -57,6 +59,8 @@ export const carState = {
   glassBroken: 0,
   /** Lodo bajo las ruedas (0..1): poco agarre y mucha resistencia. */
   mud: 0,
+  /** Hielo bajo las ruedas (0..1): el coche patina y se desliza. */
+  ice: 0,
   /** Fuera del camino en el mundo de carreras (0..1): frena el coche. */
   offroad: 0,
   /** Carreras: dónde reaparecer (último checkpoint) y en cuánto tiempo tras destruirse (s). */

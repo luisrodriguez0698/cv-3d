@@ -4,6 +4,7 @@
  *  - Bosque (oeste): tierra, pinos y un vado de agua.
  *  - Cañón Rojo (este): arena, mesetas y saltos.
  *  - Montaña (norte): asfalto entre rocas y nieve.
+ *  - Glaciar: hielo y nieve, con tramos que resbalan.
  * El relieve se calcula una vez en una rejilla (2.5 m) con las pistas ya talladas (con bermas en
  * los bordes para no salirse a la primera); heightAt de lib/terrain consulta esta rejilla cuando
  * el punto cae dentro del mapa.
@@ -23,8 +24,17 @@ export const ARENA_HALF = ARENA.size / 2;
 const N = Math.round(ARENA.size / ARENA.cell); // celdas por lado
 export const ARENA_GRID = N + 1; // vértices por lado
 
-export type Biome = "bosque" | "canon" | "montana";
-export type ArenaTrackId = "bosque" | "canon" | "montana";
+export type Biome = "bosque" | "canon" | "montana" | "glaciar";
+export type ArenaTrackId = "bosque" | "canon" | "montana" | "glaciar";
+
+/** Túnel: "hill" = atraviesa un cerro; "under" = el camino baja y pasa bajo tierra. */
+export type TunnelKind = "hill" | "under";
+export interface ArenaTunnel {
+  /** Primer y último punto del trazado techado (≈5 m cada uno), en el sentido de la carrera. */
+  from: number;
+  to: number;
+  kind: TunnelKind;
+}
 
 export interface ArenaTrack {
   id: ArenaTrackId;
@@ -51,6 +61,10 @@ export interface ArenaTrack {
   bridge: { over: number; under: number; deck: number } | null;
   /** Vados con agua. */
   fords: { position: [number, number]; radius: number; level: number; mud?: boolean }[];
+  /** Túneles oscuros (índices del trazado). */
+  tunnels: ArenaTunnel[];
+  /** Tramos de hielo (índices del trazado, de `from` a `to`). */
+  ice: { from: number; to: number }[];
 }
 
 // ── Utilidades ───────────────────────────────────────────────────
@@ -96,10 +110,11 @@ function fbm(x: number, y: number, oct = 4) {
  * asfalto de la montaña.
  */
 let forced: Biome | null = null;
-const PURE: Record<Biome, { montana: number; canon: number; bosque: number }> = {
-  bosque: { montana: 0, canon: 0, bosque: 1 },
-  canon: { montana: 0, canon: 1, bosque: 0 },
-  montana: { montana: 1, canon: 0, bosque: 0 },
+const PURE: Record<Biome, { montana: number; canon: number; bosque: number; glaciar: number }> = {
+  bosque: { montana: 0, canon: 0, bosque: 1, glaciar: 0 },
+  canon: { montana: 0, canon: 1, bosque: 0, glaciar: 0 },
+  montana: { montana: 1, canon: 0, bosque: 0, glaciar: 0 },
+  glaciar: { montana: 0, canon: 0, bosque: 0, glaciar: 1 },
 };
 
 /** Peso de cada zona en (lx, lz) locales (suman ≈1). */
@@ -107,7 +122,7 @@ export function biomeWeights(lx: number, lz: number) {
   if (forced) return PURE[forced];
   const mont = 1 - smooth(-200, -120, lz);
   const east = smooth(-60, 60, lx);
-  return { montana: mont, canon: (1 - mont) * east, bosque: (1 - mont) * (1 - east) };
+  return { montana: mont, canon: (1 - mont) * east, bosque: (1 - mont) * (1 - east), glaciar: 0 };
 }
 
 /** Relieve natural (sin pistas), coordenadas locales. */
@@ -125,7 +140,9 @@ function baseHeight(lx: number, lz: number) {
   }
   // Montaña: relieve fuerte con crestas.
   const ridge = w.montana > 0 ? (1 - Math.abs(fbm(lx / 220 + 3, lz / 220 + 1))) * 34 + fbm(lx / 70, lz / 70, 3) * 6 - 6 : 0;
-  let h = forest * w.bosque + canyon * w.canon + ridge * w.montana;
+  // Glaciar: campos de nieve ondulados con lomos de hielo.
+  const glacier = w.glaciar > 0 ? fbm(lx / 230 + 5, lz / 230 - 2) * 18 + (1 - Math.abs(fbm(lx / 90 - 3, lz / 90 + 7, 3))) * 8 - 3 : 0;
+  let h = forest * w.bosque + canyon * w.canon + ridge * w.montana + glacier * w.glaciar;
   // Borde del mapa: cordillera que lo encierra.
   const edge = Math.max(Math.abs(lx), Math.abs(lz));
   h += smooth(ARENA_HALF - 110, ARENA_HALF - 10, edge) * 70;
@@ -200,6 +217,12 @@ function switchbacks(cx: number, cz: number, sc: number): [number, number][] {
   return T.map(([x, z]) => [cx + x * sc, cz + z * sc]);
 }
 
+/** Glaciar: lazo largo con una bolsa de curvas y una horquilla al final. */
+const GLACIER: [number, number][] = [
+  [-300, -105], [-112, -161], [75, -120], [225, -176], [341, -82], [323, 56], [218, 105], [131, 45],
+  [38, 90], [64, 199], [-52, 259], [-210, 225], [-247, 128], [-161, 79], [-240, -15],
+];
+
 interface TrackDef {
   id: ArenaTrackId;
   biome: Biome;
@@ -220,8 +243,9 @@ interface TrackDef {
 }
 
 const DEFS: TrackDef[] = [
-  { id: "bosque", biome: "bosque", name: "Bosque de pinos", emoji: "🌲", desc: "Circuito en 8 con puente, entre pinos, río y lago de lodo", ctrl: fig8(-330, 180, 0.8, 0.95), startAt: 0.065, jumps: [0.294, 0.906], fords: [0.424], lakes: [0.848], hills: [[0.2, 7, 110], [0.668, 8, 110]] },
+  { id: "bosque", biome: "bosque", name: "Bosque de pinos", emoji: "🌲", desc: "Circuito en 8 con puente, entre pinos, río y lago de lodo", ctrl: fig8(-330, 180, 0.8, 0.95), startAt: 0.065, jumps: [0.294, 0.906], fords: [0.424], lakes: [0.848], hills: [[0.668, 8, 110]] },
   { id: "canon", biome: "canon", name: "Cañón Rojo", emoji: "🏜️", desc: "Ocho con puente entre mesetas, río y saltos largos", ctrl: fig8(330, 180, 0.78, 0.85, Math.PI / 2, 0.82), startAt: 0.07, jumps: [0.194, 0.405], fords: [0.651], lakes: [], hills: [[0.277, 8, 110], [0.928, 9, 100]] },
+  { id: "glaciar", biome: "glaciar", name: "Glaciar", emoji: "🧊", desc: "Hielo que resbala, túneles helados y campos de nieve", ctrl: GLACIER, startAt: 0.02, jumps: [0.31, 0.735], fords: [], lakes: [], hills: [[0.12, 8, 110], [0.86, 9, 100]] },
   { id: "montana", biome: "montana", name: "Paso de montaña", emoji: "🏔️", desc: "Serpentina de horquillas, cuestas, arroyo helado y nieve", ctrl: switchbacks(0, -365, 0.8), startAt: 0.02, jumps: [0.16, 0.657], fords: [0.263], lakes: [0.768], hills: [[0.34, 10, 120], [0.909, 9, 110]] },
 ];
 
@@ -231,6 +255,16 @@ const FORD_LEN = 60;
 /** Puente del cruce: altura libre sobre el camino de abajo (m), medio tablero y medio largo con rampas (puntos ≈5 m). */
 export const BRIDGE = { clear: 7.5, deck: 6, ramp: 22 };
 const LAKE_LEN = 80;
+/**
+ * Túneles: media anchura interior (paredes), alto libre, cuánto baja el camino en los subterráneos y
+ * alto del cerro sobre el camino en los que lo atraviesan; `ramp` = puntos (≈5 m) de bajada/subida;
+ * `wall` = grosor de las paredes (gruesas: la tierra de alrededor sube escondida dentro de ellas).
+ */
+export const TUNNEL = { half: ARENA.road + 1.6, height: 7.5, dip: 9, hill: 14, ramp: 12, wall: 7 };
+/** Cara interior de las paredes del túnel (desde el centro del camino). */
+export const TUNNEL_INNER = TUNNEL.half - 0.6;
+/** Cuánto queda la "tierra" encima del techo, sobre el camino (m). */
+export const tunnelCover = (k: TunnelKind) => (k === "under" ? TUNNEL.dip : TUNNEL.hill);
 
 /** Media móvil circular. */
 function smoothCircular(v: number[], win: number) {
@@ -263,6 +297,18 @@ function buildTrack(def: TrackDef): ArenaTrack {
     const half = Math.round(len / 2 / 5);
     for (let k = -half; k <= half; k++) h[(((c + k) % n) + n) % n]! += hh * 0.5 * (1 + Math.cos((k / half) * Math.PI));
   }
+  // Túneles subterráneos: el camino baja `dip` m (rampas en coseno) y vuelve a subir al salir.
+  const L0 = HAZARD_LAYOUT[def.id];
+  const tunnels: ArenaTunnel[] = L0.tunnels.map(([a, b, kind]) => ({ from: Math.round(a * n), to: Math.round(b * n), kind }));
+  for (const t of tunnels) {
+    if (t.kind !== "under") continue;
+    for (let i = t.from - TUNNEL.ramp; i <= t.to + TUNNEL.ramp; i++) {
+      const out = i < t.from ? t.from - i : i > t.to ? i - t.to : 0;
+      const w = out === 0 ? 1 : 0.5 * (1 + Math.cos((Math.PI * out) / TUNNEL.ramp));
+      h[((i % n) + n) % n]! -= TUNNEL.dip * w;
+    }
+  }
+  const ice = L0.ice.map(([a, b]) => ({ from: Math.round(a * n), to: Math.round(b * n) }));
   // Cruce (circuito en 8): el segundo paso va por un puente; sube y baja con rampas suaves.
   let bridge: ArenaTrack["bridge"] = null;
   {
@@ -326,6 +372,7 @@ function buildTrack(def: TrackDef): ArenaTrack {
     const megas = HAZARD_LAYOUT[def.id].mega.map((f) => megaStart(local, pathH, jumps, avoid, f));
     const busy = (i: number) =>
       onBridge(i) ||
+      tunnels.some((t) => i >= t.from - (t.kind === "under" ? 4 : 3) && i <= t.to + 3) ||
       jumps.some((j) => (i - j + n) % n < steps + 3 || (j - i + n) % n < 4) ||
       megas.some((m) => (i - m + n) % n < MEGA_SPAN_IDX || (m - i + n) % n < 8) ||
       i < 8 ||
@@ -347,7 +394,7 @@ function buildTrack(def: TrackDef): ArenaTrack {
     }
   }
   checkpoints.push(path[s0]!);
-  return { id: def.id, biome: def.biome, name: def.name, emoji: def.emoji, desc: def.desc, path, pathH, length, start: { position: path[s0]!, yaw }, checkpoints, jumps, waterIdx, bridge, fords };
+  return { id: def.id, biome: def.biome, name: def.name, emoji: def.emoji, desc: def.desc, path, pathH, length, start: { position: path[s0]!, yaw }, checkpoints, jumps, waterIdx, bridge, fords, tunnels, ice };
 }
 
 // ── Rejilla de alturas (perezosa, por bloques: solo se calcula la zona que se usa) ──
@@ -366,6 +413,15 @@ export function arenaTracks(): Record<ArenaTrackId, ArenaTrack> {
 const G = ARENA_GRID;
 const idx = (col: number, row: number) => row * G + col;
 const FLAT = ARENA.road + 1.5;
+/**
+ * Hueco tallado para un túnel (desde el centro): plano hasta la mitad del grosor de las paredes y de
+ * ahí sube la tierra, todo dentro de la pared. Las celdas del terreno miden 2.5 m y sus triángulos
+ * interpolan en diagonal: con un hueco justo del ancho interior, la ladera se metía al túnel.
+ */
+const TUNNEL_CUT = TUNNEL_INNER + TUNNEL.wall / 2;
+const TUNNEL_RISE = TUNNEL.wall / 2 - 0.5;
+/** Alcance de los tramos de túnel: el cerro de encima se funde con el relieve hasta ~40 m. */
+const TUNNEL_REACH = TUNNEL_CUT + TUNNEL_RISE + 36;
 const BERM = 11;
 /** Alcance de un tramo de camino sobre el terreno (tallado y bermas caben de sobra). */
 const REACH = ARENA.road + 18;
@@ -373,7 +429,9 @@ const REACH = ARENA.road + 18;
 // Tramos de camino agrupados en cubetas de BUCKET m (coordenadas locales), para consultar solo los cercanos.
 const BUCKET = 40;
 const NBK = Math.ceil(ARENA.size / BUCKET) + 1;
-let segs: Float64Array | null = null; // ax, az, bx, bz, ha, hb por tramo
+/** Por tramo: ax, az, bx, bz, ha, hb, tipo (0 camino, 1 tablero del puente, 2 túnel), tierra encima del túnel. */
+const STRIDE = 8;
+let segs: Float64Array | null = null;
 let buckets: Uint32Array[] | null = null;
 let fordList: { x: number; z: number; r: number; level: number }[] = [];
 
@@ -394,6 +452,18 @@ export function setArenaTrack(id: ArenaTrackId) {
 }
 export const activeArenaTrack = () => active;
 
+/** Distancia (m, en 2D) al camino de la pista montada, a cualquier distancia (para "fuera de pista"). */
+export function arenaTrackDistance(x: number, z: number): number {
+  if (!active) return 0;
+  const path = arenaTracks()[active].path;
+  let best = Infinity;
+  for (const [px, pz] of path) {
+    const d = (px - x) ** 2 + (pz - z) ** 2;
+    if (d < best) best = d;
+  }
+  return Math.sqrt(best);
+}
+
 function ensureSegments() {
   if (segs) return;
   const all = arenaTracks();
@@ -409,13 +479,15 @@ function ensureSegments() {
       const az = tr.path[i]![1] - cz;
       const bx = tr.path[(i + 1) % n]![0] - cx;
       const bz = tr.path[(i + 1) % n]![1] - cz;
-      const k = data.length / 7;
+      const k = data.length / STRIDE;
       // Tablero del puente: cuenta como camino (distancia) pero no talla el terreno de abajo.
       const b = tr.bridge;
       const onDeck = b ? Math.min((((i - b.over) % n) + n) % n, (((b.over - i) % n) + n) % n) <= b.deck : false;
-      data.push(ax, az, bx, bz, tr.pathH[i]!, tr.pathH[(i + 1) % n]!, onDeck ? 1 : 0);
-      for (let q = bucketOf(Math.min(az, bz) - REACH); q <= bucketOf(Math.max(az, bz) + REACH); q++)
-        for (let p = bucketOf(Math.min(ax, bx) - REACH); p <= bucketOf(Math.max(ax, bx) + REACH); p++) lists[q * NBK + p]!.push(k);
+      const tun = tr.tunnels.find((t) => i >= t.from && i < t.to);
+      data.push(ax, az, bx, bz, tr.pathH[i]!, tr.pathH[(i + 1) % n]!, onDeck ? 1 : tun ? 2 : 0, tun ? tunnelCover(tun.kind) : 0);
+      const R = tun ? TUNNEL_REACH : REACH;
+      for (let q = bucketOf(Math.min(az, bz) - R); q <= bucketOf(Math.max(az, bz) + R); q++)
+        for (let p = bucketOf(Math.min(ax, bx) - R); p <= bucketOf(Math.max(ax, bx) + R); p++) lists[q * NBK + p]!.push(k);
     }
   }
   segs = Float64Array.from(data);
@@ -432,17 +504,18 @@ function evalPoint(lx: number, lz: number) {
   let dDeck = 1e9;
   let rhDeck = 0;
   let rh = 0;
+  let cover = 0;
   const list = buckets![bucketOf(lz) * NBK + bucketOf(lx)]!;
   const sg = segs!;
   for (let i = 0; i < list.length; i++) {
-    const o = list[i]! * 7;
+    const o = list[i]! * STRIDE;
     const ax = sg[o]!, az = sg[o + 1]!;
     const dx = sg[o + 2]! - ax;
     const dz = sg[o + 3]! - az;
     const len2 = dx * dx + dz * dz || 1;
     const s = Math.max(0, Math.min(1, ((lx - ax) * dx + (lz - az) * dz) / len2));
     const dd = Math.hypot(lx - (ax + dx * s), lz - (az + dz * s));
-    if (sg[o + 6]) {
+    if (sg[o + 6] === 1) {
       if (dd < dDeck) {
         dDeck = dd;
         rhDeck = sg[o + 4]! + (sg[o + 5]! - sg[o + 4]!) * s;
@@ -452,10 +525,23 @@ function evalPoint(lx: number, lz: number) {
     if (dd < d) {
       d = dd;
       rh = sg[o + 4]! + (sg[o + 5]! - sg[o + 4]!) * s;
+      cover = sg[o + 6] === 2 ? sg[o + 7]! : 0;
     }
   }
+  let dOut = d;
+  // Túnel: hueco justo del ancho de las paredes y, alrededor, la tierra a ras del techo (un cerro
+  // o el suelo de arriba en los subterráneos) que se funde con el relieve más lejos.
+  if (cover > 0) {
+    if (d <= TUNNEL_CUT) h = rh;
+    else {
+      const e = TUNNEL_CUT + TUNNEL_RISE;
+      h = lerp(rh + cover * smooth(TUNNEL_CUT, e, d), h, smooth(e + 1, e + 36, d));
+    }
+    // Dentro: arcén normal; fuera: sin tierra pisada ni árboles pegados al techo.
+    dOut = d <= TUNNEL_CUT ? d : d + 8;
+  }
   // Tallado: camino plano, arcén, berma y transición al terreno.
-  if (d <= FLAT) h = rh;
+  else if (d <= FLAT) h = rh;
   else if (d <= FLAT + BERM + 4) {
     const x = (d - FLAT) / BERM;
     const bump = x < 0.7 ? Math.sin((x / 0.7) * Math.PI) * 1.5 : 0;
@@ -469,7 +555,7 @@ function evalPoint(lx: number, lz: number) {
   // Bajo el tablero del puente el terreno no puede asomar (las bermas de las rampas lo atravesaban).
   if (dDeck < d && dDeck <= ARENA.road + 2) h = Math.min(h, rhDeck - 1.4);
   _pt.h = h;
-  _pt.d = Math.min(d, dDeck);
+  _pt.d = Math.min(dOut, dDeck);
   return _pt;
 }
 
@@ -581,7 +667,7 @@ export function arenaWater(x: number, z: number): number | null {
   return null;
 }
 
-export const ARENA_TRACK_IDS: ArenaTrackId[] = ["bosque", "canon", "montana"];
+export const ARENA_TRACK_IDS: ArenaTrackId[] = ["bosque", "canon", "montana", "glaciar"];
 
 /** Pista cuyo suelo ya tiene física montada (lo pone ArenaPhysics; lo espera la pantalla de carga). */
 export const arenaStatus = { physicsFor: null as ArenaTrackId | null };
@@ -589,7 +675,7 @@ export const arenaStatus = { physicsFor: null as ArenaTrackId | null };
 /** Zona de un punto del mundo (para colores y vegetación). */
 export function biomeAt(x: number, z: number): Biome {
   const w = biomeWeights(x - ARENA.center[0], z - ARENA.center[1]);
-  return w.montana > 0.5 ? "montana" : w.canon > w.bosque ? "canon" : "bosque";
+  return w.glaciar > 0.5 ? "glaciar" : w.montana > 0.5 ? "montana" : w.canon > w.bosque ? "canon" : "bosque";
 }
 
 export { hash as arenaHash };
@@ -615,19 +701,41 @@ export interface ArenaHazards {
   rocks: (HazardPose & { s: number })[];
   /** Mega rampas (tipo pista de juguete): rampa → foso → rampa de aterrizaje, en línea recta desde la pose. */
   megas: (HazardPose & { yEnd: number })[];
-  /** Túneles: tramos cortos (uno por punto del trazado) con paredes y techo. */
-  tunnels: (HazardPose & { len: number })[][];
+  /** Túneles: tramos (uno por punto del trazado) con paredes y techo; `cover` = tierra encima. */
+  tunnels: { kind: TunnelKind; cover: number; segs: (HazardPose & { len: number })[] }[];
   /** Lomitas atravesadas en el camino (hacen saltar el coche). */
   whoops: HazardPose[];
   /** Zonas de reparación automática. */
   repairs: HazardPose[];
+  /** Barriles bomba (estallan al golpearlos). */
+  barrels: HazardPose[];
+  /** Muros de cubos que se rompen al pasar, en la entrada de cada túnel. */
+  breakWalls: HazardPose[];
 }
 
 /** Fracciones de la vuelta (evitan la salida, los saltos, los vados y unas a otras). */
-const HAZARD_LAYOUT: Record<ArenaTrackId, { pendulums: number[]; mud: number[]; boosts: number[]; rocks: number[]; mega: number[]; tunnels: [number, number][]; whoops: number[]; repairs: number[] }> = {
-  bosque: { pendulums: [0.118, 0.706], mud: [0.253, 0.93], boosts: [0.03, 0.489], rocks: [0.318, 0.948], mega: [0.75], tunnels: [[0.341, 0.371]], whoops: [0.465], repairs: [0.19] },
-  canon: { pendulums: [0.222, 0.859], mud: [0.29, 0.37], boosts: [0.035, 0.43], rocks: [0.353, 0.9], mega: [0.787], tunnels: [[0.125, 0.156]], whoops: [0.325], repairs: [0.886] },
-  montana: { pendulums: [0.187, 0.535, 0.828], mud: [0.5, 0.95], boosts: [0.025, 0.859], rocks: [0.424, 0.677], mega: [0.1], tunnels: [[0.44, 0.465]], whoops: [0.384], repairs: [0.56] },
+/**
+ * Martillos: [posición, cuántos seguidos]. Los de una fila van cada 10 m y desfasados un cuarto de
+ * vuelta: se abren uno tras otro, como una ola (pasarlos todos pide calcular la velocidad).
+ */
+interface Layout {
+  pendulums: [number, number][];
+  mud: number[];
+  boosts: number[];
+  rocks: number[];
+  mega: number[];
+  /** Túneles oscuros largos: [inicio, fin, tipo]. Los subterráneos además bajan ~60 m antes y suben ~60 m después. */
+  tunnels: [number, number, TunnelKind][];
+  whoops: number[];
+  repairs: number[];
+  /** Tramos de hielo: [inicio, fin]. */
+  ice: [number, number][];
+}
+const HAZARD_LAYOUT: Record<ArenaTrackId, Layout> = {
+  bosque: { pendulums: [[0.118, 3], [0.706, 4]], mud: [0.253, 0.93], boosts: [0.03, 0.489], rocks: [0.16, 0.948], mega: [0.75], tunnels: [[0.321, 0.4, "hill"]], whoops: [0.465], repairs: [0.19], ice: [[0.965, 0.993]] },
+  canon: { pendulums: [[0.222, 4], [0.859, 3]], mud: [0.29, 0.37], boosts: [0.035, 0.43], rocks: [0.353, 0.9], mega: [0.787], tunnels: [[0.68, 0.77, "hill"]], whoops: [0.325], repairs: [0.886], ice: [] },
+  montana: { pendulums: [[0.177, 3], [0.535, 4], [0.828, 1]], mud: [0.62, 0.95], boosts: [0.025, 0.859], rocks: [0.36, 0.677], mega: [0.1], tunnels: [[0.44, 0.505, "under"]], whoops: [0.384], repairs: [0.56], ice: [[0.58, 0.615]] },
+  glaciar: { pendulums: [[0.27, 3], [0.67, 3]], mud: [0.135, 0.76], boosts: [0.025, 0.55], rocks: [0.29, 0.645], mega: [0.8], tunnels: [[0.17, 0.25, "hill"], [0.45, 0.52, "under"]], whoops: [0.405], repairs: [0.53], ice: [[0.055, 0.1], [0.33, 0.4], [0.58, 0.64], [0.88, 0.95]] },
 };
 /** Mega rampa: subida (largo, alto), foso y bajada de aterrizaje (largo, alto), en m. */
 export const MEGA = { rampLen: 13.5, rampH: 2.7, gap: 14, landLen: 15, landH: 2.4, width: 10, pitWidth: 30, boostBefore: 26 };
@@ -693,10 +801,11 @@ export function arenaHazards(id: ArenaTrackId): ArenaHazards {
     const [px, pz] = tr.path[i]!;
     return { x: px + Math.cos(yaw) * side, z: pz - Math.sin(yaw) * side, y: tr.pathH[i]!, yaw };
   };
+  const poseAt = (i: number) => pose((((i % n) + n) % n) / n);
   const L = HAZARD_LAYOUT[id];
   const ground = (x: number, z: number) => Math.max(arenaHeight(x, z), -1e3);
   const out: ArenaHazards = {
-    pendulums: L.pendulums.map((f, k) => ({ ...pose(f), phase: k * 1.7 })),
+    pendulums: L.pendulums.flatMap(([f, count], k) => Array.from({ length: count }, (_, j) => ({ ...pose(f + (j * 2) / n), phase: k * 1.7 + (j * Math.PI) / 2 }))),
     // Charcos algo corridos a un lado: se pueden esquivar en parte (si vas con cuidado).
     mud: L.mud.map((f, k) => ({ ...pose(f, k % 2 ? 2.5 : -2.5), r: 9 })),
     boosts: L.boosts.map((f) => pose(f)),
@@ -714,24 +823,112 @@ export function arenaHazards(id: ArenaTrackId): ArenaHazards {
       const d = MEGA.rampLen + MEGA.gap + MEGA.landLen;
       return { x: ax, z: az, y: tr.pathH[i]!, yaw, yEnd: ground(ax + Math.sin(yaw) * d, az + Math.cos(yaw) * d) };
     }),
-    tunnels: L.tunnels.map(([a, b]) => {
-      const i0 = Math.round(a * n);
-      const i1 = Math.round(b * n);
+    tunnels: tr.tunnels.map((t) => {
       const segs: (HazardPose & { len: number })[] = [];
-      for (let i = i0; i < i1; i++) {
+      for (let i = t.from; i < t.to; i++) {
         const [ax, az] = tr.path[i % n]!;
         const [bx, bz] = tr.path[(i + 1) % n]!;
         segs.push({ x: (ax + bx) / 2, z: (az + bz) / 2, y: (tr.pathH[i % n]! + tr.pathH[(i + 1) % n]!) / 2, yaw: Math.atan2(bx - ax, bz - az), len: Math.hypot(bx - ax, bz - az) + 0.6 });
       }
-      return segs;
+      return { kind: t.kind, cover: tunnelCover(t.kind), segs };
     }),
     whoops: L.whoops.flatMap((f) => Array.from({ length: WHOOPS.count }, (_, k) => pose(f + (k * WHOOPS.spacing) / tr.length))),
     repairs: L.repairs.map((f) => pose(f)),
+    barrels: [],
+    // Muro de cubos 1.5 m dentro de la boca de entrada de cada túnel.
+    breakWalls: tr.tunnels.map((t) => {
+      const q = poseAt(t.from);
+      return { ...q, x: q.x + Math.sin(q.yaw) * 1.5, z: q.z + Math.cos(q.yaw) * 1.5 };
+    }),
   };
+  out.barrels = placeBarrels(tr, L, out);
   // Turbo antes de cada mega rampa: sin él no se llega al otro lado.
   for (const m of out.megas) out.boosts.push({ x: m.x - Math.sin(m.yaw) * MEGA.boostBefore, z: m.z - Math.cos(m.yaw) * MEGA.boostBefore, y: m.y, yaw: m.yaw });
   hazardCache.set(id, out);
   return out;
+}
+
+/**
+ * Barriles bomba repartidos por la pista: cada ~70 m, en parejas a un lado (alternando) y de vez en
+ * cuando uno solo cerca del centro, sin caer sobre otras trampas, saltos, el puente, el agua ni los túneles.
+ */
+function placeBarrels(tr: ArenaTrack, L: Layout, hz: ArenaHazards): HazardPose[] {
+  const n = tr.path.length;
+  const busy = new Uint8Array(n);
+  const mark = (c: number, a: number, b: number) => {
+    for (let k = a; k <= b; k++) busy[(((c + k) % n) + n) % n] = 1;
+  };
+  const fi = (f: number) => Math.round(f * n);
+  for (const [f, count] of L.pendulums) mark(fi(f), -6, count * 2 + 4);
+  for (const f of [...L.mud, ...L.boosts, ...L.repairs]) mark(fi(f), -5, 5);
+  for (const f of L.rocks) mark(fi(f), -4, 8);
+  for (const f of L.whoops) mark(fi(f), -5, 10);
+  for (const t of tr.tunnels) mark(t.from, -(t.kind === "under" ? TUNNEL.ramp : 0) - 6, t.to - t.from + (t.kind === "under" ? TUNNEL.ramp : 0) + 4);
+  for (const j of tr.jumps) mark(j, -8, 7);
+  for (const w of tr.waterIdx) mark(w, -14, 14);
+  if (tr.bridge) {
+    mark(tr.bridge.over, -26, 26);
+    mark(tr.bridge.under, -8, 8);
+  }
+  for (const m of hz.megas) {
+    let best = 0;
+    let bd = Infinity;
+    tr.path.forEach(([x, z], i) => {
+      const d = (x - m.x) ** 2 + (z - m.z) ** 2;
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    });
+    mark(best, -8, MEGA_SPAN_IDX + 4);
+  }
+  mark(0, -6, 14);
+  const out: HazardPose[] = [];
+  const at = (i: number, side: number, along = 0): HazardPose => {
+    const a = tr.path[(i - 1 + n) % n]!;
+    const b = tr.path[(i + 1) % n]!;
+    const yaw = Math.atan2(b[0] - a[0], b[1] - a[1]);
+    const [px, pz] = tr.path[i]!;
+    return { x: px + Math.cos(yaw) * side + Math.sin(yaw) * along, z: pz - Math.sin(yaw) * side + Math.cos(yaw) * along, y: tr.pathH[i]!, yaw };
+  };
+  let k = 0;
+  for (let c = 18; c < n - 8; c += 14) {
+    let i = -1;
+    for (let d = 0; d < 7 && i < 0; d++) if (!busy[c + d]) i = c + d;
+    if (i < 0) continue;
+    k++;
+    const sideSign = k % 2 ? 1 : -1;
+    if (k % 4 === 0) out.push(at(i, (hash(i, 7) - 0.5) * 2.5));
+    else {
+      const side = sideSign * (ARENA.road - 2.3);
+      out.push(at(i, side), at(i, side - sideSign * 0.2, 1.4));
+    }
+  }
+  return out;
+}
+
+/** Hielo bajo (x, z) en la pista activa (0..1): con `all` (carrera "pista congelada") todo el mapa. */
+export const iceMode = { all: false };
+export function arenaIceAt(x: number, z: number): number {
+  if (!active) return 0;
+  if (iceMode.all) return 1;
+  const tr = arenaTracks()[active];
+  if (!tr.ice.length) return 0;
+  const n = tr.path.length;
+  let best = 0;
+  for (const p of tr.ice) {
+    for (let i = p.from; i <= p.to; i++) {
+      const [px, pz] = tr.path[i % n]!;
+      const d = Math.hypot(x - px, z - pz);
+      if (d < ARENA.road + 2.5) {
+        // Bordes del tramo: entra y sale de a poco.
+        const edge = Math.min(i - p.from, p.to - i);
+        best = Math.max(best, Math.min(1, 0.35 + edge * 0.22));
+        if (best >= 1) return 1;
+      }
+    }
+  }
+  return best;
 }
 
 /** Ángulo de un péndulo en el instante t (s del reloj de la carrera). */

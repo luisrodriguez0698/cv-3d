@@ -7,6 +7,9 @@ import { BackSide, Color, DirectionalLight, Fog, HemisphereLight, Mesh, Perspect
 import { carState } from "@/lib/carState";
 import { envState, PRESETS, sampleEnv } from "@/lib/environment";
 import { useGame } from "@/store/useGame";
+import { tunnelState } from "@/lib/fxState";
+
+const BLACK = new Color("#050506");
 
 /** Dirección hacia el sol (o la luna). Vector compartido: lo anima <DayNight>. */
 export const SUN_DIR = new Vector3(...PRESETS[1].sunDir).normalize();
@@ -150,6 +153,8 @@ function DayNight({ sky, sun, hemi, dome }: { sky: ShaderMaterial; sun: React.Re
     if (scene.fog instanceof Fog) {
       col("fog", scene.fog.color);
       if (rain > 0) scene.fog.color.lerp(tmp, rain * 0.7);
+      // Dentro de un túnel la niebla es negra: lo lejos se pierde en la oscuridad.
+      if (tunnelState.dark > 0) scene.fog.color.lerp(BLACK, tunnelState.dark * 0.95);
       scene.fog.near = num("fogNear") * (1 - rain * 0.6);
       scene.fog.far = num("fogFar") * (1 - rain * 0.45);
       // No dibujar lo que la niebla ya tapa del todo: el plano lejano de la cámara llega justo
@@ -166,19 +171,21 @@ function DayNight({ sky, sun, hemi, dome }: { sky: ShaderMaterial; sun: React.Re
       d.position.copy(camera.position);
       d.scale.setScalar((camera.far * 0.92) / 800);
     }
-    scene.environmentIntensity = num("envIntensity");
+    // Túnel oscuro: se apaga el ambiente (solo quedan los faros).
+    const lit = 1 - tunnelState.dark * 0.94;
+    scene.environmentIntensity = num("envIntensity") * lit;
 
     const s = sun.current;
     if (s) {
       col("sunColor", s.color);
-      s.intensity = num("sunIntensity") * (1 - rain * 0.65);
+      s.intensity = num("sunIntensity") * (1 - rain * 0.65) * lit;
     }
     const h = hemi.current;
     if (h) {
       col("hemiSky", h.color);
       col("hemiGround", tmp);
       h.groundColor.copy(tmp);
-      h.intensity = num("hemiIntensity") * (1 - rain * 0.3);
+      h.intensity = num("hemiIntensity") * (1 - rain * 0.3) * lit;
     }
   }, -25);
 

@@ -2,9 +2,13 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { CapsuleCollider, CuboidCollider, CylinderCollider, RigidBody, type RapierRigidBody } from "@react-three/rapier";
-import { BufferAttribute, CanvasTexture, CircleGeometry, Color, DodecahedronGeometry, MeshStandardMaterial, PlaneGeometry, Quaternion, RepeatWrapping, SRGBColorSpace, Vector3 } from "three";
-import { ARENA, BRIDGE, MEGA, PENDULUM_ARM, PENDULUM_PIVOT, WHOOPS, arenaHazards, arenaHeight, arenaTracks, pendulumAngle, type ArenaTrack, type ArenaTrackId, type Biome, type HazardPose } from "@/lib/arena";
+import { envState } from "@/lib/environment";
+import { CapsuleCollider, CuboidCollider, CylinderCollider, InstancedRigidBodies, RigidBody, useRapier, type CollisionEnterPayload, type InstancedRigidBodyProps, type RapierRigidBody } from "@react-three/rapier";
+import { AdditiveBlending, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, CylinderGeometry, DodecahedronGeometry, DoubleSide, InstancedMesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Quaternion, RepeatWrapping, SRGBColorSpace, Vector3 } from "three";
+import { useThree } from "@react-three/fiber";
+import { ARENA, BRIDGE, MEGA, PENDULUM_ARM, PENDULUM_PIVOT, TUNNEL as TUN, TUNNEL_INNER, WHOOPS, arenaHazards, arenaHeight, arenaTracks, iceMode, pendulumAngle, type ArenaTrack, type ArenaTrackId, type Biome, type HazardPose, type TunnelKind } from "@/lib/arena";
+import { tunnelState } from "@/lib/fxState";
+import { explode } from "@/components/world/fx/explode";
 import { carState } from "@/lib/carState";
 import { raceClock, useRace } from "@/lib/race";
 import { gameAudio } from "@/lib/audio";
@@ -22,10 +26,10 @@ import { useGame } from "@/store/useGame";
  * Va dentro de <Physics> (tiene colisionadores).
  */
 
-const MUD_COLOR: Record<Biome, string> = { bosque: "#5b3b20", canon: "#f0c27e", montana: "#f4f7fb" };
-const ROCK_COLOR: Record<Biome, string> = { bosque: "#7d7a72", canon: "#a4553a", montana: "#8d8a93" };
+const MUD_COLOR: Record<Biome, string> = { bosque: "#5b3b20", canon: "#f0c27e", montana: "#f4f7fb", glaciar: "#f7fbff" };
+const ROCK_COLOR: Record<Biome, string> = { bosque: "#7d7a72", canon: "#a4553a", montana: "#8d8a93", glaciar: "#9fc3dc" };
 const POST_COLOR = "#3a2f2a";
-const HEAD_COLOR: Record<Biome, string> = { bosque: "#6b4a2f", canon: "#c0392b", montana: "#2f3a56" };
+const HEAD_COLOR: Record<Biome, string> = { bosque: "#6b4a2f", canon: "#c0392b", montana: "#2f3a56", glaciar: "#2a6f9a" };
 
 /** Turbo: cuánto acelera (m/s) y tope de velocidad tras el empujón. */
 const BOOST_DV = 11;
@@ -214,6 +218,7 @@ const PIT: Record<Biome, { color: string; glow: string; label: string }> = {
   bosque: { color: "#16324a", glow: "#3fd0ff", label: "💦 ¡Al agua!" },
   canon: { color: "#7a1606", glow: "#ff5a1f", label: "🌋 ¡A la lava!" },
   montana: { color: "#0e2340", glow: "#9fe8ff", label: "🧊 ¡Al hielo!" },
+  glaciar: { color: "#0b2a44", glow: "#7ff0ff", label: "🥶 ¡Al agua helada!" },
 };
 /** Media del grosor de las rampas (m): macizas, para que no se vean como una tabla. */
 const RAMP_T = 1.2;
@@ -387,62 +392,336 @@ function PitWatch({ megas, biome }: { megas: (HazardPose & { yEnd: number })[]; 
   return null;
 }
 
-// ── Túnel ───────────────────────────────────────────────────────
+// ── Túnel oscuro ────────────────────────────────────────────────
+//
+// Largo y sin luces: dentro solo alumbran los faros (TunnelDarkness apaga el ambiente). Encima va
+// tierra (un cerro, o el suelo de arriba en los subterráneos) que lib/arena ya talla a ras del techo.
 
-const TUNNEL: Record<Biome, { wall: string; roof: string }> = {
-  bosque: { wall: "#6f6a60", roof: "#4b463f" },
-  canon: { wall: "#a4553a", roof: "#7c3b26" },
-  montana: { wall: "#9aa3ad", roof: "#e9eef4" },
+const TUNNEL_COLORS: Record<Biome, { wall: string; cover: string; portal: string }> = {
+  bosque: { wall: "#6f6a60", cover: "#5a9f47", portal: "#5d554b" },
+  canon: { wall: "#a4553a", cover: "#d99d5f", portal: "#8a4329" },
+  montana: { wall: "#8f96a0", cover: "#8d8a93", portal: "#6e737c" },
+  glaciar: { wall: "#9cc0da", cover: "#eef5fb", portal: "#7fa8c8" },
 };
-const TUNNEL_H = 7.5;
 
-function Tunnel({ segs, biome }: { segs: (HazardPose & { len: number })[]; biome: Biome }) {
-  const mats = useMemo(
-    () => ({
-      wall: new MeshStandardMaterial({ color: TUNNEL[biome].wall, roughness: 0.95, flatShading: true }),
-      roof: new MeshStandardMaterial({ color: TUNNEL[biome].roof, roughness: 0.9, flatShading: true }),
-      lamp: new MeshStandardMaterial({ color: "#fff2c4", emissive: new Color("#ffd36b"), emissiveIntensity: 2.2, toneMapped: false }),
+function Tunnel({ t, biome }: { t: { kind: TunnelKind; cover: number; segs: (HazardPose & { len: number })[] }; biome: Biome }) {
+  const mats = useMemo(() => {
+    const c = TUNNEL_COLORS[biome];
+    const wall = new MeshStandardMaterial({ color: c.wall, roughness: 0.95, flatShading: true });
+    const ceiling = new MeshStandardMaterial({ color: "#2a2828", roughness: 1 });
+    const cover = new MeshStandardMaterial({ color: c.cover, roughness: 0.95, flatShading: true });
+    return {
+      wall,
+      ceiling,
+      cover,
+      // Techo: arriba la tierra, abajo la bóveda oscura, a los lados la pared.
+      roof: [wall, wall, cover, ceiling, wall, wall],
+      portal: new MeshStandardMaterial({ color: c.portal, roughness: 0.9, flatShading: true }),
       stripe: new MeshStandardMaterial({ color: "#ffd23f", roughness: 0.6 }),
-    }),
-    [biome],
+      dark: new MeshStandardMaterial({ color: "#1d1b24", roughness: 0.6 }),
+      // Reflectantes: sin brillo propio; con los faros encima destacan (guían en la oscuridad).
+      reflector: new MeshStandardMaterial({ color: "#ffffff", roughness: 0.15, metalness: 0.2 }),
+      amber: new MeshStandardMaterial({ color: "#ffb21a", roughness: 0.2, metalness: 0.1 }),
+      // "Luz al final del túnel": la boca brilla vista desde dentro (sin niebla, suma luz).
+      glow: new MeshBasicMaterial({ color: "#fff6e0", transparent: true, opacity: 0, depthWrite: false, fog: false, blending: AdditiveBlending, side: DoubleSide }),
+    };
+  }, [biome]);
+  useFrame(() => {
+    // Solo se ve con los ojos acostumbrados a la oscuridad; de noche afuera tampoco hay luz.
+    // Siempre visible (con opacidad 0 no se nota): así su shader se compila al cargar y no al entrar.
+    mats.glow.opacity = tunnelState.dark * 0.85 * (1 - envState.night * 0.85);
+  });
+  useEffect(
+    () => () => {
+      for (const [k, m] of Object.entries(mats)) if (k !== "roof") (m as MeshStandardMaterial).dispose();
+    },
+    [mats],
   );
-  useEffect(() => () => Object.values(mats).forEach((m) => m.dispose()), [mats]);
-  const W = ARENA.road + 1.6;
-  const ends = [segs[0]!, segs[segs.length - 1]!];
+  const W = TUN.half;
+  const H = TUN.height;
+  // Paredes gruesas: de la cara interior hacia fuera (la tierra sube escondida dentro).
+  const WT = TUN.wall;
+  const WC = TUNNEL_INNER + WT / 2;
+  const OUT = TUNNEL_INNER + WT;
+  const top = t.cover + 0.3;
+  const segs = t.segs;
+  const ends = [
+    { sg: segs[0]!, dir: -1 },
+    { sg: segs[segs.length - 1]!, dir: 1 },
+  ];
   return (
     <RigidBody type="fixed" colliders={false} name="tunnel">
       {segs.map((sg, i) => (
         <group key={i} position={[sg.x, sg.y, sg.z]} rotation={[0, sg.yaw, 0]}>
-          {[-W, W].map((x) => (
-            <group key={x}>
-              <CuboidCollider args={[0.6, TUNNEL_H / 2, sg.len / 2]} position={[x, TUNNEL_H / 2, 0]} />
-              <mesh position={[x, TUNNEL_H / 2, 0]} material={mats.wall} castShadow receiveShadow>
-                <boxGeometry args={[1.2, TUNNEL_H + 0.4, sg.len]} />
+          {[-1, 1].map((sd) => (
+            <group key={sd}>
+              <CuboidCollider args={[WT / 2, top / 2, sg.len / 2]} position={[sd * WC, top / 2, 0]} />
+              <mesh position={[sd * WC, top / 2, 0]} material={mats.wall} receiveShadow>
+                <boxGeometry args={[WT, top, sg.len]} />
+              </mesh>
+              {/* Ojos de gato cada tramo: uno blanco y, cada tres, uno ámbar. */}
+              <mesh position={[sd * (W - 0.62), 0.9, 0]} material={i % 3 ? mats.reflector : mats.amber}>
+                <boxGeometry args={[0.08, 0.22, 0.7]} />
               </mesh>
             </group>
           ))}
-          <mesh position={[0, TUNNEL_H + 0.4, 0]} material={mats.roof} castShadow receiveShadow>
-            <boxGeometry args={[W * 2 + 1.2, 0.8, sg.len]} />
+          <CuboidCollider args={[OUT, (top - H) / 2, sg.len / 2]} position={[0, H + (top - H) / 2, 0]} />
+          <mesh position={[0, H + (top - H) / 2, 0]} material={mats.roof} receiveShadow castShadow>
+            <boxGeometry args={[OUT * 2, top - H, sg.len]} />
           </mesh>
-          {i % 2 === 0 && (
-            <mesh position={[0, TUNNEL_H - 0.05, 0]} material={mats.lamp}>
-              <boxGeometry args={[0.5, 0.12, 2.2]} />
+        </group>
+      ))}
+      {/* Bocas: fachada con franjas de peligro alrededor de la entrada. */}
+      {ends.map(({ sg, dir }, k) => {
+        const off = (dir * sg.len) / 2;
+        const fw = OUT * 2 + 1;
+        return (
+          <group key={`p${k}`} position={[sg.x + Math.sin(sg.yaw) * off, sg.y, sg.z + Math.cos(sg.yaw) * off]} rotation={[0, sg.yaw, 0]}>
+            {[-1, 1].map((sd) => (
+              <group key={sd}>
+                <CuboidCollider args={[(OUT + 0.5 - W) / 2, (top + 1.5) / 2, 1]} position={[sd * (W + OUT + 0.5) / 2, (top + 1.5) / 2 - 0.5, 0]} />
+                <mesh position={[sd * (W + OUT + 0.5) / 2, (top + 1.5) / 2 - 0.5, 0]} material={mats.portal} castShadow>
+                  <boxGeometry args={[OUT + 0.5 - W, top + 1.5, 2]} />
+                </mesh>
+              </group>
+            ))}
+            <mesh position={[0, H + (top + 1.5 - H) / 2, 0]} material={mats.portal} castShadow>
+              <boxGeometry args={[fw, top + 1.5 - H, 2]} />
             </mesh>
-          )}
-        </group>
-      ))}
-      {/* Bocas del túnel: marco más grueso con franja amarilla. */}
-      {ends.map((sg, i) => (
-        <group key={`b${i}`} position={[sg.x + Math.sin(sg.yaw) * (i ? sg.len / 2 : -sg.len / 2), sg.y, sg.z + Math.cos(sg.yaw) * (i ? sg.len / 2 : -sg.len / 2)]} rotation={[0, sg.yaw, 0]}>
-          <mesh position={[0, TUNNEL_H + 0.9, 0]} material={mats.wall} castShadow>
-            <boxGeometry args={[W * 2 + 3, 1.8, 1]} />
-          </mesh>
-          <mesh position={[0, TUNNEL_H + 0.9, i ? 0.52 : -0.52]} material={mats.stripe}>
-            <boxGeometry args={[W * 2, 0.35, 0.02]} />
-          </mesh>
-        </group>
-      ))}
+            {/* Brillo de la boca, un poco hacia dentro. */}
+            <mesh position={[0, H / 2, -dir * 0.6]} material={mats.glow}>
+              <planeGeometry args={[W * 2, H]} />
+            </mesh>
+            {/* Franjas amarillas y negras sobre la entrada. */}
+            {Array.from({ length: 8 }, (_, j) => (
+              <mesh key={j} position={[(j - 3.5) * (W / 4), H + 0.45, dir * 1.02]} material={j % 2 ? mats.dark : mats.stripe}>
+                <boxGeometry args={[W / 4, 0.9, 0.04]} />
+              </mesh>
+            ))}
+          </group>
+        );
+      })}
     </RigidBody>
+  );
+}
+
+/**
+ * Oscuridad dentro de los túneles: según cuánto se ha entrado (desde la boca más cercana), apaga el
+ * sol, el cielo y el reflejo del entorno, y la niebla se vuelve negra. Si el coche lleva las luces
+ * apagadas, se encienden solas (y se vuelven a apagar al salir).
+ */
+function TunnelDarkness({ tunnels }: { tunnels: { segs: (HazardPose & { len: number })[] }[] }) {
+  const camera = useThree((s) => s.camera);
+  const autoLights = useRef(false);
+  useEffect(
+    () => () => {
+      tunnelState.dark = 0;
+    },
+    [],
+  );
+  useFrame((_, delta) => {
+    const p = camera.position;
+    let depth = -1;
+    for (const t of tunnels) {
+      const segs = t.segs;
+      for (let k = 0; k < segs.length; k++) {
+        const sg = segs[k]!;
+        const dx = p.x - sg.x;
+        const dz = p.z - sg.z;
+        // Coordenadas locales del tramo: a lo largo y de lado.
+        const along = dx * Math.sin(sg.yaw) + dz * Math.cos(sg.yaw);
+        const side = dx * Math.cos(sg.yaw) - dz * Math.sin(sg.yaw);
+        if (Math.abs(along) > sg.len / 2 + 0.01 || Math.abs(side) > TUN.half || p.y < sg.y - 2 || p.y > sg.y + TUN.height) continue;
+        const fromIn = k * 5 + (along + sg.len / 2);
+        const fromOut = (segs.length - 1 - k) * 5 + (sg.len / 2 - along);
+        depth = Math.max(depth, Math.min(fromIn, fromOut));
+      }
+    }
+    const target = depth < 0 ? 0 : Math.min(1, Math.max(0, (depth - 2) / 20));
+    // Los ojos se acostumbran rápido al entrar y un poco más lento al salir.
+    const rate = target > tunnelState.dark ? 3 : 2;
+    tunnelState.dark += (target - tunnelState.dark) * Math.min(1, delta * rate);
+    if (tunnelState.dark < 0.002) tunnelState.dark = 0;
+    // Faros automáticos.
+    const g = useGame.getState();
+    if (depth >= 0 && !g.lightsOn && !autoLights.current) {
+      autoLights.current = true;
+      g.setLights(true);
+      g.showNotice("🔦 Túnel oscuro: luces encendidas", 1800);
+    } else if (depth < 0 && autoLights.current && tunnelState.dark < 0.05) {
+      autoLights.current = false;
+      if (g.lightsOn) g.setLights(false);
+    }
+  });
+  return null;
+}
+
+// ── Muros de cubos en la entrada de los túneles ────────────────
+
+const CUBE = 1.35;
+const cubeGeo = new BoxGeometry(CUBE * 0.97, CUBE * 0.97, CUBE * 0.97);
+const cubeMat = new MeshStandardMaterial({ roughness: 0.75, flatShading: true });
+const CUBE_COLORS = ["#ff7a1a", "#1e6bff", "#ffd23f", "#ff4d6d", "#2ecc71"].map((c) => new Color(c));
+
+/** Muros de cubos livianos: se atraviesan rompiéndolos sin dañar el coche. Se rearman en cada carrera. */
+function BreakWalls({ list }: { list: HazardPose[] }) {
+  const ref = useRef<InstancedMesh>(null);
+  const goAt = useRace((s) => s.goAt);
+  const instances = useMemo(() => {
+    const out: InstancedRigidBodyProps[] = [];
+    const cols = Math.floor(((TUN.half - 0.7) * 2) / CUBE);
+    list.forEach((w, wi) => {
+      const c = Math.cos(w.yaw);
+      const s = Math.sin(w.yaw);
+      for (let row = 0; row < 3; row++)
+        for (let col = 0; col < cols; col++) {
+          const lx = (col - (cols - 1) / 2) * CUBE + (row % 2 ? CUBE * 0.25 : -CUBE * 0.25);
+          out.push({ key: `${goAt}-${wi}-${row}-${col}`, position: [w.x + c * lx, w.y + CUBE / 2 + row * CUBE + 0.02, w.z - s * lx], rotation: [0, w.yaw, 0] });
+        }
+    });
+    return out;
+  }, [list, goAt]);
+  useEffect(() => {
+    const m = ref.current;
+    if (!m) return;
+    for (let i = 0; i < instances.length; i++) m.setColorAt(i, CUBE_COLORS[(i * 7 + Math.floor(i / 3)) % CUBE_COLORS.length]!);
+    if (m.instanceColor) m.instanceColor.needsUpdate = true;
+  }, [instances]);
+  if (!list.length) return null;
+  return (
+    <InstancedRigidBodies key={goAt} instances={instances} colliders="cuboid" mass={0.35} friction={0.7} linearDamping={0.15} angularDamping={0.3}>
+      <instancedMesh ref={ref} args={[cubeGeo, cubeMat, instances.length]} castShadow receiveShadow frustumCulled={false} />
+    </InstancedRigidBodies>
+  );
+}
+
+// ── Barriles bomba ──────────────────────────────────────────────
+
+const barrelGeo = new CylinderGeometry(0.42, 0.42, 1.05, 14);
+const barrelRingGeo = new CylinderGeometry(0.44, 0.44, 0.1, 14);
+const barrelMat = new MeshStandardMaterial({ color: "#e0242f", roughness: 0.4, metalness: 0.35 });
+const barrelRingMat = new MeshStandardMaterial({ color: "#ffd23f", emissive: "#ffb020", emissiveIntensity: 0.6, roughness: 0.5 });
+
+/** Barriles que estallan al golpearlos fuerte (y en cadena). Cada jugador ve los suyos; se reponen en cada carrera. */
+function ArenaBarrels({ list }: { list: HazardPose[] }) {
+  const goAt = useRace((s) => s.goAt);
+  return <BarrelSet key={goAt} list={list} />;
+}
+
+function BarrelSet({ list }: { list: HazardPose[] }) {
+  const { world } = useRapier();
+  const bodies = useRef<(RapierRigidBody | null)[]>([]);
+  const gone = useRef(new Set<number>());
+  const meshes = useRef<(import("three").Group | null)[]>([]);
+  const detonate = (i: number, delayMs = 0) => {
+    const fire = () => {
+      const b = bodies.current[i];
+      if (!b || gone.current.has(i)) return;
+      gone.current.add(i);
+      const p = b.translation();
+      explode(world, p, { radius: 9, force: 14, carDamage: 22, ignoreHandle: b.handle });
+      // Se esconde y deja de chocar (no se desmonta: así no cambia nada más en la escena).
+      b.setEnabled(false);
+      const g = meshes.current[i];
+      if (g) g.visible = false;
+      bodies.current.forEach((other, j) => {
+        if (!other || j === i || gone.current.has(j)) return;
+        const q = other.translation();
+        if (Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z) < 6) detonate(j, 160 + Math.random() * 220);
+      });
+    };
+    if (delayMs > 0) window.setTimeout(fire, delayMs);
+    else fire();
+  };
+  const onHit = (i: number) => (payload: CollisionEnterPayload) => {
+    const self = bodies.current[i];
+    if (!self) return;
+    const a = self.linvel();
+    const o = payload.other.rigidBody?.linvel() ?? { x: 0, y: 0, z: 0 };
+    if (Math.hypot(a.x - o.x, a.y - o.y, a.z - o.z) > 5) detonate(i, 60);
+  };
+  return (
+    <>
+      {list.map((p, i) => (
+        <RigidBody key={i} ref={(el) => void (bodies.current[i] = el)} position={[p.x, Math.max(p.y, arenaHeight(p.x, p.z)) + 0.56, p.z]} colliders={false} onCollisionEnter={onHit(i)}>
+          <CylinderCollider args={[0.525, 0.42]} mass={10} friction={0.6} />
+          <group ref={(el) => void (meshes.current[i] = el)}>
+            <mesh geometry={barrelGeo} material={barrelMat} castShadow receiveShadow />
+            <mesh geometry={barrelRingGeo} material={barrelRingMat} position={[0, 0.3, 0]} />
+            <mesh geometry={barrelRingGeo} material={barrelRingMat} position={[0, -0.3, 0]} />
+          </group>
+        </RigidBody>
+      ))}
+    </>
+  );
+}
+
+// ── Hielo ───────────────────────────────────────────────────────
+
+/** Cinta de hielo sobre el camino, del punto `a` al `b` del trazado (abierta, no cierra la vuelta). */
+function iceRibbon(tr: ArenaTrack, a: number, b: number) {
+  const n = tr.path.length;
+  const half = ARENA.road + 0.6;
+  const cols = 5;
+  const count = b - a + 1;
+  const pos = new Float32Array(count * cols * 3);
+  for (let k = 0; k < count; k++) {
+    const i = (((a + k) % n) + n) % n;
+    const p0 = tr.path[(i - 1 + n) % n]!;
+    const p1 = tr.path[(i + 1) % n]!;
+    let tx = p1[0] - p0[0];
+    let tz = p1[1] - p0[1];
+    const l = Math.hypot(tx, tz) || 1;
+    tx /= l;
+    tz /= l;
+    for (let c = 0; c < cols; c++) {
+      const side = (-1 + (2 * c) / (cols - 1)) * half;
+      const x = tr.path[i]![0] + tz * side;
+      const z = tr.path[i]![1] - tx * side;
+      const j = (k * cols + c) * 3;
+      pos[j] = x;
+      pos[j + 1] = Math.max(arenaHeight(x, z), tr.pathH[i]! - 0.05) + 0.14; // sobre el asfalto (0.12), bajo las líneas (0.16)
+      pos[j + 2] = z;
+    }
+  }
+  const index: number[] = [];
+  for (let k = 0; k < count - 1; k++)
+    for (let c = 0; c < cols - 1; c++) {
+      const p = k * cols + c;
+      const q = (k + 1) * cols + c;
+      index.push(p, q, p + 1, p + 1, q, q + 1);
+    }
+  const g = new BufferGeometry();
+  g.setAttribute("position", new BufferAttribute(pos, 3));
+  g.setIndex(index);
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Tramos de hielo (o toda la pista en la carrera "pista congelada"): azul brillante y resbaloso (lo aplica Car). */
+function IcePatches({ tr }: { tr: ArenaTrack }) {
+  const all = useRace((s) => !!s.config.ice && s.stage !== "off");
+  const geos = useMemo(() => (all ? [iceRibbon(tr, 0, tr.path.length)] : tr.ice.map((p) => iceRibbon(tr, p.from, p.to))), [tr, all]);
+  const mat = useMemo(() => new MeshStandardMaterial({ color: "#d6f1ff", roughness: 0.05, metalness: 0.15, transparent: true, opacity: 0.78, polygonOffset: true, polygonOffsetFactor: -2 }), []);
+  useEffect(() => {
+    iceMode.all = all;
+    return () => {
+      iceMode.all = false;
+    };
+  }, [all]);
+  useEffect(
+    () => () => {
+      geos.forEach((g) => g.dispose());
+    },
+    [geos],
+  );
+  useEffect(() => () => mat.dispose(), [mat]);
+  return (
+    <>
+      {geos.map((g, i) => (
+        <mesh key={i} geometry={g} material={mat} receiveShadow />
+      ))}
+    </>
   );
 }
 
@@ -661,8 +940,12 @@ export default function ArenaHazards({ trackId }: { trackId: ArenaTrackId }) {
       ))}
       <PitWatch megas={hz.megas} biome={biome} />
       {hz.tunnels.map((t, i) => (
-        <Tunnel key={i} segs={t} biome={biome} />
+        <Tunnel key={i} t={t} biome={biome} />
       ))}
+      <TunnelDarkness tunnels={hz.tunnels} />
+      <BreakWalls list={hz.breakWalls} />
+      <ArenaBarrels list={hz.barrels} />
+      <IcePatches tr={arenaTracks()[trackId]} />
       <Whoops list={hz.whoops} />
       <RepairZones list={hz.repairs} />
       {arenaTracks()[trackId].bridge && <Bridge tr={arenaTracks()[trackId]} />}

@@ -37,6 +37,8 @@ export interface RaceConfig {
   damage: DamageMode;
   /** Coches fantasma: sin choques entre jugadores en toda la carrera. */
   ghost: boolean;
+  /** Pista congelada: todo el piso es hielo (resbala). Opcional: las versiones viejas no lo mandan. */
+  ice?: boolean;
 }
 export type RaceStage = "off" | "lobby" | "loading" | "countdown" | "running" | "results" | "vote";
 export type Vote = TrackId | "random";
@@ -105,7 +107,7 @@ interface RaceState {
   resumeAt: number | null;
 }
 
-const DEFAULT_CONFIG: RaceConfig = { track: "bosque", laps: 2, damage: "arcade", ghost: false };
+const DEFAULT_CONFIG: RaceConfig = { track: "bosque", laps: 2, damage: "arcade", ghost: false, ice: false };
 
 export const useRace = create<RaceState>(() => ({
   stage: "off",
